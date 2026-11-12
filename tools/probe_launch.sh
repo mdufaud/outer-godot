@@ -52,8 +52,9 @@ exec 9>>"$ROOT/gpu.lock"
 flock -w 1800 9 || { printf 'Error: GPU lane busy\n' >&2; exit 1; }
 
 # --no-lockscreen before --virtual: other projects reap '^kwin_wayland --virtual' on cleanup.
+# No session bus: on the user's, kwin re-registers their Alt+Tab and layout shortcuts and leaves them dead on exit.
 env -u WAYLAND_DISPLAY -u DISPLAY -u XAUTHORITY -u XDG_SESSION_TYPE \
-	XDG_CONFIG_HOME="$ROOT/kwin-config" \
+	XDG_CONFIG_HOME="$ROOT/kwin-config" DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/bus" \
 	setsid kwin_wayland --no-lockscreen --virtual --socket "$SOCKET" \
 	--width "${PROBE_SCREEN%x*}" --height "${PROBE_SCREEN#*x}" \
 	>"$KWIN_LOG" 2>&1 </dev/null 9>&- &
