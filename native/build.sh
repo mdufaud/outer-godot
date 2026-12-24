@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-GODOT="${GODOT:-${HOME}/.local/bin/godot-4.7}"
+GODOT="${GODOT:-godot}"
 TARGET="${TARGET:-template_debug}"
 LIBRARY="${PROJECT_DIR}/game/native/bin/libouter_native.linux.${TARGET}.x86_64.so"
 
