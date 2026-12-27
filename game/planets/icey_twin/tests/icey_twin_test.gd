@@ -46,12 +46,12 @@ func _test_glacier_world(config: PlanetConfig, label: String) -> void:
 # in the sea.
 func _test_crystals() -> void:
 	var body := TestWorldScript.spawn_body(self, TestWorldScript.authored_config(BODY_ID))
+	var transforms := IceCrystals.place(body)
 	var crystals := IceCrystals.new()
 	body.add_child(crystals)
 	crystals.build(body)
 	for _tick in 3:
 		await physics_frame
-	var transforms := IceCrystals.place(body)
 	report.expect(transforms.size() > IceCrystals.CLUSTERS, "Most crystals were lost: %d left" % transforms.size())
 	var missed := 0
 	for shard in transforms:

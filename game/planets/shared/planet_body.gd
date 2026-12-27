@@ -77,6 +77,9 @@ var _lod_meshes: Array[ArrayMesh] = []
 var _collision_mesh: ArrayMesh
 var _surface_material: ShaderMaterial
 var _ocean_params := PackedFloat32Array()
+var _ocean_ambient_strength := 0.0
+# Extra light a lightning strike throws on the sea.
+var weather_flash := 0.0
 var _atmosphere_params := PackedFloat32Array()
 var _atmosphere_lut: RefCounted
 var _atmosphere_lut_bound := false
@@ -92,6 +95,7 @@ var _collision_shape: CollisionShape3D
 var _boot_jobs: Array[Dictionary] = []
 var _collision_ready := false
 var _collider_peak_radius := 0.0
+var _solid_peak_radius := 0.0
 @onready var gravity_service: GravityService = get_node("/root/Gravity")
 
 
@@ -227,8 +231,15 @@ func get_water_depth(position_value: Vector3) -> float:
 	return sea_level() - position_value.distance_to(global_position)
 
 
+# Shapes count only on the body itself, and the ground probes have to start above them.
+func add_solid(feature: Node, shape: ConvexPolygonShape3D) -> void:
+	shape_owner_add_shape(create_shape_owner(feature), shape)
+	for point in shape.points:
+		_solid_peak_radius = maxf(_solid_peak_radius, point.length())
+
+
 func _build_optional_features() -> void:
-	if config.climate.heat > 0.0 or config.climate.cold > 0.0:
+	if config.climate.heat > 0.0 or config.climate.cold > 0.0 or config.climate.rain > 0.0:
 		var motes := SurfaceMotes.new()
 		motes.name = "SurfaceMotes"
 		motes.setup(self)
@@ -376,7 +387,7 @@ func get_collider_surface_radius(direction: Vector3) -> float:
 	# float32 compute shader, so they disagree by metres on high frequency
 	# terrain. Placement must use the shape bodies actually collide against.
 	var unit_direction := direction.normalized()
-	if not _collision_ready or not is_inside_tree():
+	if not is_inside_tree() or not _collision_ready and _solid_peak_radius == 0.0:
 		return get_surface_radius_towards(unit_direction)
 	var space := get_world_3d().direct_space_state
 	if space == null:
@@ -385,7 +396,7 @@ func get_collider_surface_radius(direction: Vector3) -> float:
 	# reach well past twice their nominal radius, and backface_collision would
 	# make a ray that starts inside the mesh report the far wall.
 	var query := PhysicsRayQueryParameters3D.create(
-		global_position + unit_direction * (_collider_peak_radius + 1.0),
+		global_position + unit_direction * (maxf(_collider_peak_radius, _solid_peak_radius) + 1.0),
 		global_position
 	)
 	query.collision_mask = collision_layer
@@ -398,7 +409,7 @@ func get_collider_surface_radius(direction: Vector3) -> float:
 func get_landing_point(direction: Vector3, clearance := 0.0) -> Vector3:
 	var unit_direction := direction.normalized()
 	if weather_enabled and has_ocean:
-		return global_position + unit_direction * (sea_level() + clearance)
+		return global_position + unit_direction * (maxf(sea_level(), get_collider_surface_radius(unit_direction)) + clearance)
 	return global_position + unit_direction * (get_collider_surface_radius(unit_direction) + clearance)
 
 
@@ -406,6 +417,13 @@ func get_sunlit_spawn_direction(sun_position: Vector3) -> Vector3:
 	var direction_to_sun := (sun_position - global_position).normalized()
 	var best_direction := direction_to_sun
 	var best_score := -INF
+	for rock in get_landing_rock_directions():
+		var rock_light := rock.dot(direction_to_sun)
+		if rock_light > maxf(best_score, 0.0):
+			best_score = rock_light
+			best_direction = rock
+	if best_score > 0.0:
+		return best_direction
 	const SAMPLE_COUNT := 512
 	const GOLDEN_ANGLE := PI * (3.0 - sqrt(5.0))
 	for index in SAMPLE_COUNT:
@@ -616,6 +634,7 @@ func _build_ocean() -> void:
 		ambient_color = Color(0.02, 0.08, 0.075)
 		ambient_strength = 0.24
 		sky_diffusion = 0.34
+	_ocean_ambient_strength = ambient_strength
 	_ocean_params = PackedFloat32Array([
 		global_position.x, global_position.y, global_position.z, get_ocean_effect_radius(),
 		0.0, 1.0, 0.0, radius,
@@ -744,6 +763,7 @@ func _refresh_effect_transform_params() -> void:
 		_ocean_params[4] = direction.x
 		_ocean_params[5] = direction.y
 		_ocean_params[6] = direction.z
+		_ocean_params[23] = _ocean_ambient_strength + weather_flash
 		var contacts := get_weather_contacts()
 		var weather_visibility := get_weather_visibility()
 		for index in weather_contact_count:

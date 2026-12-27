@@ -50,13 +50,10 @@ func _build_landing_rocks() -> void:
 		mesh_instance.material_override = material
 		mesh_instance.transform = rock_transform
 		add_child(mesh_instance)
-		var collision := CollisionShape3D.new()
-		collision.name = "LandingRockCollision%d" % index
+		# On the body itself: a shape parented to this feature would never collide.
 		var shape := ConvexPolygonShape3D.new()
-		shape.points = geometry.points
-		collision.shape = shape
-		collision.transform = rock_transform
-		add_child(collision)
+		shape.points = rock_transform * (geometry.points as PackedVector3Array)
+		body.add_solid(self, shape)
 		_rock_directions.append(direction)
 		_rock_radii.append(rock_radius)
 

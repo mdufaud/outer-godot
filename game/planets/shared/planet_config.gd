@@ -58,6 +58,7 @@ class WeatherConfig extends RefCounted:
 class ClimateConfig extends RefCounted:
 	var heat := 0.0
 	var cold := 0.0
+	var rain := 0.0
 
 
 var body_id: StringName = &"Planet"

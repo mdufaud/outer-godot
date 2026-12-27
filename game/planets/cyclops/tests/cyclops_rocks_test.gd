@@ -21,7 +21,7 @@ func _init() -> void:
 
 func _run() -> void:
 	for variant in VariantsScript.build(BODY_ID):
-		_test_rocks(variant.config, "Cyclops rocks %s" % variant.label)
+		await _test_rocks(variant.config, "Cyclops rocks %s" % variant.label)
 	report.finish("Cyclops rocks tests", self)
 
 
@@ -48,18 +48,19 @@ func _test_rocks(config: PlanetConfig, label: String) -> void:
 				return
 
 	var meshes := 0
-	var colliders := 0
 	for child in rocks.get_children():
 		var instance := child as MeshInstance3D
 		if instance != null:
 			meshes += 1
 			report.expect(instance.mesh.get_surface_count() > 0, "%s: a rock mesh is empty" % label)
 			report.expect_close(body.global_position.distance_to(instance.global_position), sea, 0.001, "%s: a rock floats off the water" % label)
-		var collision := child as CollisionShape3D
-		if collision != null:
-			colliders += 1
-			var shape := collision.shape as ConvexPolygonShape3D
-			report.expect(shape != null and shape.points.size() > 0, "%s: a rock has no solid shape" % label)
 	report.expect(meshes == directions.size(), "%s: %d rock meshes for %d rocks" % [label, meshes, directions.size()])
-	report.expect(colliders == directions.size(), "%s: %d rock colliders for %d rocks" % [label, colliders, directions.size()])
+	for _tick in 3:
+		await physics_frame
+	# Shapes parented to the wrong node once left every rock a ghost: ask physics, not the tree.
+	for index in directions.size():
+		var above := body.global_position + directions[index] * sea * 1.5
+		var query := PhysicsRayQueryParameters3D.create(above, body.global_position + directions[index] * (sea + 0.5))
+		report.expect(not body.get_world_3d().direct_space_state.intersect_ray(query).is_empty(), "%s: rock %d is not solid" % [label, index])
+		report.expect(body.global_position.distance_to(body.get_landing_point(directions[index])) > sea + 1.0, "%s: landing on rock %d ends in the sea" % [label, index])
 	body.queue_free()

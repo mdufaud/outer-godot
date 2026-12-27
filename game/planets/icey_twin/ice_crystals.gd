@@ -28,7 +28,7 @@ func build(body: PlanetBody) -> void:
 		multimesh.set_instance_transform(index, transforms[index])
 		var hull := ConvexPolygonShape3D.new()
 		hull.points = transforms[index] * shard
-		body.shape_owner_add_shape(body.create_shape_owner(self), hull)
+		body.add_solid(self, hull)
 
 
 static func place(body: PlanetBody) -> Array[Transform3D]:

@@ -45,6 +45,7 @@ func _run() -> void:
 		_test_force_field(body, storms, states, label)
 		body.queue_free()
 	_test_force_scales_with_gravity()
+	_test_lightning()
 	report.finish("Cyclops storms tests", self)
 
 
@@ -173,3 +174,24 @@ func _sampled_force(gravity_scale: float) -> Vector3:
 	var force: Vector3 = storms.get_environment_force(body.global_position + axis * (body.sea_level() + float(state.funnel_height) * 0.4))
 	body.queue_free()
 	return force
+
+
+# A strike joins the deck to the sea, lights up at once and leaves nothing behind.
+func _test_lightning() -> void:
+	report.expect(CyclopsLightning.flash_at(0.0) > 0.9 and is_zero_approx(CyclopsLightning.flash_at(CyclopsLightning.LIFETIME)), "A strike must flash at once, then die")
+	var body := TestWorldScript.spawn_body(self, TestWorldScript.authored_config(BODY_ID))
+	var lightning := CyclopsLightning.new()
+	body.add_child(lightning)
+	lightning.setup(body)
+	for index in 12:
+		var viewer := Vector3(sin(index), cos(index), 0.4).normalized() * (body.sea_level() + 2.0)
+		lightning.strike(viewer, Vector3.FORWARD)
+		var lowest := INF
+		var highest := 0.0
+		for vertex in (lightning._bolt.mesh as ArrayMesh).surface_get_arrays(0)[Mesh.ARRAY_VERTEX] as PackedVector3Array:
+			lowest = minf(lowest, vertex.length())
+			highest = maxf(highest, vertex.length())
+		report.expect(lowest < body.sea_level() and highest > body.get_weather_deck_inner_radius(), "A strike spans %.0f to %.0f instead of sea to deck" % [lowest, highest])
+	lightning.stop()
+	report.expect(is_zero_approx(lightning.flash) and not lightning._bolt.visible, "A stopped storm still flashes")
+	body.queue_free()

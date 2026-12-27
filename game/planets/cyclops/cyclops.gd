@@ -31,7 +31,7 @@ func configure_planet(config: PlanetConfig) -> void:
 	config.ocean.foam_scale = 2.3
 	config.ocean.foam_distance = 1.7
 	config.ocean.refraction_strength = 0.0015
-	config.ocean.swell_height = 2.5
+	config.ocean.swell_height = 3.2
 	config.ocean.swell_wavelength = 34.0
 	config.ocean.swell_speed = 0.55
 	config.ocean.underwater_tint = Color(0.004, 0.045, 0.05)
@@ -47,3 +47,4 @@ func configure_planet(config: PlanetConfig) -> void:
 	config.weather.cloud_shader = CloudShader
 	config.weather.funnel_shader = FunnelShader
 	config.weather.rain_shader = RainShader
+	config.climate.rain = 1.0

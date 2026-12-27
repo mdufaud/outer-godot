@@ -13,8 +13,14 @@ uniform float shape_change_amount = 1.0;
 uniform float sway_strength = 1.0;
 uniform float pulse_strength = 0.1;
 
+uniform vec3 flash_color : source_color = vec3(0.42, 0.72, 0.70);
+uniform float flash = 0.0;
+
+#include "res://game/shared/shaders/noise.gdshaderinc"
+
 varying float height_fraction;
-varying float angular_position;
+// Unit vector rather than an angle: an angle jumps by a full turn between two vertices.
+varying vec2 bearing;
 varying float churn_value;
 varying float crown_mask;
 
@@ -33,8 +39,8 @@ void vertex() {
 	float angle = atan(VERTEX.z, VERTEX.x);
 	float joint_phase = dot(COLOR.rgb, vec3(0.0, 1.7, 3.8));
 	float spin = animation_time * (2.35 + layer_offset * 0.64) + phase + height_fraction * 9.0 + joint_phase;
-	float coarse = wave_noise(vec3(angle * 2.1, height_fraction * 8.0 - animation_time * 0.68, noise_seed + layer_offset));
-	float fine = wave_noise(vec3(angle * 5.7 + animation_time, height_fraction * 19.0, noise_seed * 1.9));
+	float coarse = wave_noise(vec3(cos(angle) * 1.9, height_fraction * 8.0 - animation_time * 0.68, noise_seed + layer_offset + sin(angle) * 1.3));
+	float fine = wave_noise(vec3(sin(angle * 3.0 + animation_time) * 1.7, height_fraction * 19.0, noise_seed * 1.9 + cos(angle * 2.0) * 1.2));
 	float displacement = coarse * mix(0.42, 1.55, crown_mask) + fine * 0.34;
 	vec2 radial_direction = normalize(VERTEX.xz);
 	VERTEX.xz *= radial_scale;
@@ -47,27 +53,32 @@ void vertex() {
 	);
 	VERTEX.xz += slow_sway * (0.18 + height_fraction * height_fraction * 1.35) * sway_strength * shape_change_amount;
 	VERTEX.xz += vec2(sin(spin), cos(spin * 0.83)) * (0.12 + height_fraction * height_fraction * 0.72);
-	angular_position = angle + spin * 0.18;
+	bearing = vec2(cos(angle), sin(angle));
 	churn_value = coarse * 0.63 + fine * 0.37;
 }
 
 void fragment() {
-	float animation_time = TIME;
-	float descending_band = sin(angular_position * 1.35 - height_fraction * 58.0 + animation_time * (5.4 + layer_offset * 1.1) + phase);
-	float broken_band = sin(angular_position * 4.2 + height_fraction * 17.0 - animation_time * 2.3 + churn_value * 2.6);
-	float broad_mass = sin(angular_position * 0.72 - height_fraction * 21.0 + animation_time * 1.8 + phase * 0.6);
-	float density = smoothstep(-0.52, 0.72, descending_band + broken_band * 0.34 + churn_value * 0.55);
-	density = mix(density, smoothstep(-0.78, 0.45, broad_mass + churn_value), crown_mask * 0.42);
-	float height_fade = smoothstep(0.0, 0.018, height_fraction) * (1.0 - smoothstep(0.975, 1.0, height_fraction));
-	float silhouette_breakup = smoothstep(-0.95, -0.18, churn_value + density * 0.82 + crown_mask * 0.18);
-	float fresnel = pow(1.0 - abs(dot(normalize(NORMAL), normalize(VIEW))), 2.2);
-	vec3 body_color = mix(dark_color, water_color, density * 0.58 + height_fraction * 0.12);
-	body_color = mix(body_color, mist_color, fresnel * (0.16 + crown_mask * 0.22) + density * 0.08 * layer_offset);
+	// Streaks are sampled around a circle, so the turn closes without a seam.
+	float spin = TIME * (2.9 + layer_offset * 0.9) + phase + height_fraction * 7.0;
+	vec2 heading = normalize(bearing);
+	vec2 around = vec2(heading.x * cos(spin) - heading.y * sin(spin), heading.x * sin(spin) + heading.y * cos(spin));
+	float height = height_fraction * 7.0;
+	float mass = fbm(vec3(around * 1.3, height * 0.55 - TIME * 0.25 + shape_seed), 3, 2.2);
+	float streaks = fbm(vec3(around * 3.4, height * 2.6 - TIME * 0.9 + shape_seed), 4, 2.3);
+	float density = smoothstep(0.22, 0.72, mass * 0.55 + streaks * 0.5 + churn_value * 0.06);
+	float height_fade = smoothstep(0.0, 0.018, height_fraction) * (1.0 - smoothstep(0.90, 1.0, height_fraction));
 	float outer_layer = smoothstep(0.25, 0.72, layer_offset);
-	silhouette_breakup = mix(0.86 + density * 0.14, silhouette_breakup, outer_layer);
-	float layer_alpha = mix(0.82 + density * 0.18, 0.13 + density * 0.44 + fresnel * 0.2, outer_layer);
+	float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));
+	// Vapour thins out edge on: the silhouette dissolves instead of ending on a line.
+	// The core keeps some body there, or its folds would open slits onto the sky.
+	float edge = mix(mix(0.72, 0.0, outer_layer), 1.0, smoothstep(0.02, mix(0.30, 0.75, outer_layer), facing));
+	float spray = 1.0 - smoothstep(0.0, 0.16, height_fraction);
+	vec3 body_color = mix(dark_color, water_color * 1.25, density);
+	body_color = mix(body_color, mist_color * 1.15, smoothstep(0.55, 0.95, streaks) * 0.75 + spray * density * 0.6);
+	body_color *= mix(0.65, 1.25, facing);
+	body_color += flash_color * flash * (0.25 + 0.75 * density) * mix(1.0, 0.45, facing);
+	float layer_alpha = mix(0.80 + density * 0.20, density * 0.75, outer_layer);
 	ALBEDO = body_color;
-	EMISSION = mist_color * fresnel * 0.018;
-	ALPHA = opacity * layer_alpha * height_fade * silhouette_breakup;
+	ALPHA = opacity * layer_alpha * height_fade * edge;
 	ALPHA_SCISSOR_THRESHOLD = mix(0.018, 0.11, outer_layer);
 }

@@ -13,6 +13,10 @@ const STORM_SUCTION_GRAVITY_SCALE := 0.7
 const STORM_CATCH_MARGIN := 1.4
 const STORM_LIFT_RELEASE_FRACTION := 0.85
 const POLAR_TORNADO_WIDTH_SCALE := 2.25
+# Reach of the cyclone wound into the deck, over the crown it feeds.
+const CYCLONE_REACH := 1.9
+# Share of a strike that reaches the sea as extra ambient light.
+const FLASH_ON_SEA := 1.6
 
 var body: PlanetBody
 var _storm_interior: Node3D
@@ -22,6 +26,9 @@ var _storm_contacts: Array[Area3D] = []
 var _storm_funnel_materials: Array[ShaderMaterial] = []
 var _storm_glows: Array[GeometryInstance3D] = []
 var _storm_lights: Array[OmniLight3D] = []
+var _cloud_material := ShaderMaterial.new()
+var _lightning: CyclopsLightning
+var _lit_by_flash := false
 var _storm_elapsed := 0.0
 var _storm_visibility := 0.0
 var _storm_states: Array[Dictionary] = []
@@ -67,12 +74,15 @@ func _build_storm_system() -> void:
 	cloud_mesh.height = cloud_mesh.radius * 2.0
 	cloud_mesh.radial_segments = 96
 	cloud_mesh.rings = 48
-	var cloud_material := ShaderMaterial.new()
-	cloud_material.shader = body.config.weather.cloud_shader
+	_cloud_material.shader = body.config.weather.cloud_shader
 	cloud_shell.mesh = cloud_mesh
-	cloud_shell.material_override = cloud_material
+	cloud_shell.material_override = _cloud_material
 	cloud_shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(cloud_shell)
+	_lightning = CyclopsLightning.new()
+	_lightning.name = "Lightning"
+	add_child(_lightning)
+	_lightning.setup(body)
 	_initialize_storm_states()
 	# Built once behind the loading screen: these loops take ~140 ms and froze the approach when
 	# they ran on entering the preload radius. Shapes never change, so every reload reuses them.
@@ -640,11 +650,39 @@ func _move_direction_away(direction: Vector3, anchor: Vector3, angle: float) -> 
 	return (direction * cos(angle) + away.normalized() * sin(angle)).normalized()
 
 
+func _update_clouds() -> void:
+	var sun := get_tree().get_first_node_in_group("sun") as Node3D
+	if sun != null:
+		_cloud_material.set_shader_parameter("sun_direction", body.global_basis.inverse() * (sun.global_position - body.global_position).normalized())
+	var cyclones := PackedVector4Array()
+	for state in _storm_states:
+		var axis: Vector3 = state.direction
+		cyclones.append(Vector4(axis.x, axis.y, axis.z, float(state.crown_radius) * CYCLONE_REACH / body.get_weather_deck_center()))
+	_cloud_material.set_shader_parameter("cyclones", cyclones)
+
+
+# Strikes stay outside the deck unlit: from space only the glow through the clouds shows.
+func _update_lightning(delta: float, camera: Camera3D, visibility: float) -> void:
+	var viewer := body.to_local(camera.global_position)
+	if visibility > 0.0:
+		_lightning.advance(delta, viewer, body.global_basis.inverse() * -camera.global_basis.z)
+	else:
+		_lightning.stop()
+	var flash := _lightning.flash
+	body.weather_flash = flash * FLASH_ON_SEA
+	if flash <= 0.0 and not _lit_by_flash:
+		return
+	_lit_by_flash = flash > 0.0
+	var direction := _lightning.strike_direction
+	_cloud_material.set_shader_parameter("strike", Vector4(direction.x, direction.y, direction.z, flash))
+	for material in _storm_funnel_materials:
+		material.set_shader_parameter("flash", flash * 0.35)
+
+
 func _update_storms(delta: float) -> void:
 	if not body.weather_enabled:
 		return
 	_storm_elapsed += delta
-	_update_storm_motion(delta)
 	var camera := body.get_viewport().get_camera_3d()
 	if camera == null:
 		return
@@ -656,13 +694,22 @@ func _update_storms(delta: float) -> void:
 	var unload_radius: float = GeometryScript.streaming_radius(ocean_radius, GeometryScript.UNLOAD_RATIO)
 	var loaded_visibility := 1.0 - smoothstep(full_visibility_radius, fade_radius, camera_distance)
 	var visibility: float = loaded_visibility * GeometryScript.interior_visibility(ocean_radius, camera_distance)
+	_update_clouds()
+	# Nobody can tell the storms drift from another world.
+	if camera_distance <= unload_radius:
+		_update_storm_motion(delta)
+	_update_lightning(delta, camera, visibility)
 	if camera_distance <= preload_radius and _storm_interior == null:
 		_set_storm_visibility(visibility)
 		_build_storm_interior()
 	elif camera_distance > unload_radius and _storm_interior != null:
 		_clear_storm_interior()
-	if _storm_interior != null:
-		_set_storm_visibility(visibility)
+	if _storm_interior == null:
+		return
+	_set_storm_visibility(visibility)
+	_storm_interior.visible = visibility > 0.0
+	if visibility <= 0.0:
+		return
 	for rig_index in _storm_rigs.size():
 		var rig := _storm_rigs[rig_index]
 		var phase := float(rig.get_meta("phase"))

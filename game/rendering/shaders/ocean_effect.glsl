@@ -241,6 +241,31 @@ vec3 lava_colour(vec3 p, float time) {
 	return crust + glow * smoothstep(0.06, 0.5, heat);
 }
 
+// Foam wound around the foot of each tornado, and torn off the crests in between.
+float storm_foam(OceanBody body, vec3 point, vec3 up, float crest, float time) {
+	float torn = swell_noise(point * 0.55 + vec3(time * 0.5, 0.0, 0.0)) * 0.6 + swell_noise(point * 1.9 - vec3(0.0, time * 0.7, 0.0)) * 0.4;
+	float foam = smoothstep(0.15, 0.75, crest) * smoothstep(0.52, 0.78, torn) * 0.5;
+	for (int index = 0; index < 9; index++) {
+		float reach = body.storm_contacts[index].w * 2.6;
+		if (reach <= 0.0) {
+			continue;
+		}
+		vec3 offset = point + body.centre_radius.xyz - body.storm_contacts[index].xyz;
+		float range = length(offset - up * dot(offset, up));
+		if (range > reach) {
+			continue;
+		}
+		vec3 axis = normalize(body.storm_contacts[index].xyz - body.centre_radius.xyz);
+		vec3 side = normalize(cross(axis, vec3(0.31, 0.90, 0.29)));
+		float closeness = 1.0 - range / reach;
+		float turn = atan(dot(offset, cross(axis, side)), dot(offset, side)) - closeness * closeness * 9.0 + time * 1.3;
+		vec3 wound = vec3(cos(turn), sin(turn), range * 0.16) * vec3(3.0, 3.0, 1.0);
+		float streaks = swell_noise(wound + 11.0) * 0.6 + swell_noise(wound * 2.7) * 0.4;
+		foam = max(foam, smoothstep(0.62 - closeness * 0.42, 0.95 - closeness * 0.35, streaks) * smoothstep(0.0, 0.25, closeness));
+	}
+	return foam;
+}
+
 void main() {
 	ivec2 coordinate = ivec2(gl_GlobalInvocationID.xy);
 	ivec2 size = params.screen.xy;
@@ -396,6 +421,12 @@ void main() {
 	float surface_relief = mix(0.58, 1.32, wave_light);
 	lit_ocean *= mix(1.0, surface_relief, exterior_murk * above_water * 0.72);
 	lit_ocean += shallow_colour * wave_slope * wave_light * exterior_murk * above_water * 0.28;
+	if (exterior_murk > 0.5 && above_water > 0.0) {
+		float crest = swell_amplitude > 0.0 ? swell_field(intersection, swell_wavenumber, swell_phase) : 0.0;
+		float whitewater = storm_foam(body, intersection, sphere_normal, crest, time);
+		vec3 whitewater_colour = vec3(0.045, 0.125, 0.118) * (0.35 + 0.5 * diffuse_lighting + ambient_strength * 1.3);
+		lit_ocean = mix(lit_ocean, whitewater_colour, whitewater * 0.85);
+	}
 	float refraction_fade = shore * (1.0 - smoothstep(0.0, planet_scale * 4.0, surface_distance)) * above_water;
 	vec2 refraction_uv = clamp(screen_uv + wave_normal.xy * refraction_strength * refraction_fade, vec2(0.001), vec2(0.999));
 	if (scene_distance(refraction_uv) < surface_distance) {
@@ -477,7 +508,7 @@ void main() {
 		absorption = mix(vec3(2.3), vec3(0.28), tint_ratio) * mix(0.75, 1.8, underwater_darkness);
 		surface_light = exp(-camera_depth / max(planet_scale * 0.16, 1.0) * mix(1.0, 2.6, underwater_darkness));
 		scattering_colour = underwater_tint * (0.12 + 0.88 * daylight * surface_light);
-		scattering_colour += caustic_colour * forward_scattering * daylight * surface_light * 0.04;
+		scattering_colour += caustic_colour * tint_ratio * forward_scattering * daylight * surface_light * 0.04;
 	} else {
 		absorption = mix(vec3(0.82), vec3(0.34), clamp(underwater_tint, vec3(0.0), vec3(1.0)));
 		absorption *= mix(0.42, 0.82, underwater_darkness);

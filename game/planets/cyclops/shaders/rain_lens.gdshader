@@ -20,7 +20,7 @@ float bead_mask(vec2 offset, float radius) {
 vec3 droplet_cell(vec2 local, vec2 cell, vec2 neighbour, vec2 pixel_step, float life, float seed) {
 	vec2 identifier = cell + neighbour + seed;
 	float slot = floor(TIME / life + hash2(identifier * 1.37));
-	if (hash2(identifier + slot * 7.31) < 0.74) {
+	if (hash2(identifier + slot * 7.31) < 0.84) {
 		return vec3(0.0);
 	}
 	vec2 centre = vec2(hash2(identifier + slot * 3.17), hash2(identifier + slot * 5.91)) - 0.5;
@@ -111,8 +111,8 @@ void fragment() {
 	float sliver = smoothstep(0.04, 0.22, max(-gradient_y, 0.0));
 	float shade = smoothstep(0.04, 0.22, max(gradient_y, 0.0));
 	colour = mix(colour, colour * 0.86 + tint * 0.55, 0.24);
-	colour += tint * sliver * 3.2;
-	colour *= 1.0 - shade * 0.45;
+	colour += tint * sliver * 1.5;
+	colour *= 1.0 - shade * 0.3;
 
 	COLOR = vec4(colour, clamp(mask, 0.0, 1.0) * strength * 0.85);
 }

@@ -12,6 +12,11 @@ uniform vec3 interior_highlight_color: source_color = vec3(0.11, 0.25, 0.235);
 uniform vec3 lightning_color: source_color = vec3(0.72, 0.95, 0.9);
 uniform vec3 rim_color: source_color = vec3(0.25, 0.95, 0.82);
 uniform float swirl_speed = 0.018;
+uniform vec3 sun_direction = vec3(0.0, 1.0, 0.0);
+// Axis of each tornado and the angular reach of its cyclone.
+uniform vec4 cyclones[16];
+// Direction of the strike in progress, and how bright it is.
+uniform vec4 strike = vec4(0.0, 1.0, 0.0, 0.0);
 
 varying vec3 v_pos;
 varying vec3 v_local_camera;
@@ -92,6 +97,25 @@ float lightning_bolt(vec3 direction, vec3 observer_direction, float seed, out fl
 	return max(trunk * vertical_mask, max(branch * 0.72, second_branch * 0.58)) * facing_mask;
 }
 
+// Winds the clouds around every tornado. y of the result is the eye wall, x the eye itself.
+vec3 wind_up(vec3 direction, out vec2 eye) {
+	eye = vec2(0.0);
+	for (int index = 0; index < 16; index++) {
+		vec4 cyclone = cyclones[index];
+		if (cyclone.w <= 0.0) {
+			continue;
+		}
+		float reach = acos(clamp(dot(direction, cyclone.xyz), -1.0, 1.0)) / cyclone.w;
+		float grip = exp(-reach * reach * 1.6);
+		float angle = grip * 4.2;
+		vec3 axis = cyclone.xyz;
+		direction = direction * cos(angle) + cross(axis, direction) * sin(angle) + axis * dot(axis, direction) * (1.0 - cos(angle));
+		eye.x = max(eye.x, 1.0 - smoothstep(0.10, 0.24, reach));
+		eye.y = max(eye.y, exp(-pow((reach - 0.36) * 5.5, 2.0)));
+	}
+	return normalize(direction);
+}
+
 void vertex() {
 	v_pos = normalize(VERTEX);
 	vec3 local_camera = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;
@@ -104,7 +128,8 @@ void vertex() {
 void fragment() {
 	vec3 direction = normalize(v_pos);
 	float time = TIME * swirl_speed;
-	vec3 flow = direction;
+	vec2 eye;
+	vec3 flow = wind_up(direction, eye);
 	flow.x += sin(direction.y * 7.0 + direction.z * 3.0 + time * 5.0) * 0.12;
 	flow.y += sin(direction.x * 5.0 - direction.z * 4.0 - time * 3.0) * 0.08;
 	flow.z += cos(direction.y * 6.0 - direction.x * 3.0 + time * 4.0) * 0.12;
@@ -119,6 +144,8 @@ void fragment() {
 	float cloud_highlights = smoothstep(0.68, 0.92, broad_noise * 0.65 + ridge_noise * 0.35);
 
 	bool interior = v_exterior < 0.5;
+	// Light spread by the clouds stays teal; only the bolt itself burns white.
+	vec3 highlight_glow = lightning_color * vec3(0.30, 0.90, 1.0);
 	vec3 base_deep = interior ? interior_deep_color : deep_color;
 	vec3 base_band = interior ? interior_band_color : band_color;
 	vec3 base_storm = interior ? interior_storm_color : storm_color;
@@ -130,7 +157,8 @@ void fragment() {
 
 	float facing = abs(dot(direction, normalize(v_local_camera - direction * v_radius)));
 	float limb = smoothstep(0.0, 0.68, facing);
-	float light_wrap = clamp(dot(direction, normalize(vec3(-0.55, 0.38, 0.74))) * 0.5 + 0.5, 0.0, 1.0);
+	float light_wrap = smoothstep(-0.35, 0.9, dot(direction, sun_direction));
+	float strike_glow = strike.w * exp(-(1.0 - dot(direction, strike.xyz)) * (interior ? 16.0 : 34.0));
 	float lightning = 0.0;
 	float lightning_glow = 0.0;
 	vec3 observer_direction = normalize(v_local_camera);
@@ -158,18 +186,27 @@ void fragment() {
 		lightning_glow = max(lightning_glow, bolt_glow * pulse);
 	}
 	if (interior) {
-		col *= mix(0.52, 0.92, limb) * mix(0.72, 1.0, light_wrap);
+		col *= mix(0.62, 1.05, limb) * mix(0.85, 1.9, light_wrap);
+		// Bellies of cloud against the thin places where daylight seeps through.
+		col *= mix(0.55, 1.45, smoothstep(0.32, 0.72, broad_noise));
+		col += interior_highlight_color * eye.y * (0.10 + 0.16 * cloud_detail);
+		col *= 1.0 - eye.x * 0.6;
+		col += lightning_color * vec3(0.55, 0.9, 1.0) * strike_glow * (0.12 + 0.75 * broad_clouds * broad_clouds);
 		col += interior_storm_color * (0.035 + broad_noise * 0.045);
-		col += lightning_color * (lightning * 1.8 + lightning_glow * 0.14);
+		col += lightning_color * lightning * 1.8 + highlight_glow * lightning_glow * 0.14;
 	} else {
-		col *= mix(0.26, 0.9, limb) * mix(0.58, 1.02, light_wrap);
-		col += lightning_color * (lightning * 1.25 + lightning_glow * 0.08);
+		col *= mix(0.45, 1.0, limb) * mix(0.45, 7.5, light_wrap);
+		col += base_highlight * (cloud_detail * 0.35 + eye.y * 0.8) * light_wrap;
+		col *= 1.0 - eye.x * 0.75;
+		col += lightning_color * vec3(0.45, 0.9, 1.0) * strike_glow * (0.1 + 0.5 * broad_clouds);
+		col += lightning_color * lightning * 1.25 + highlight_glow * lightning_glow * 0.08;
 	}
 	float rim = interior ? 0.0 : 1.0 - smoothstep(0.03, 0.2, facing);
-	col = mix(col, rim_color, rim * 0.65);
+	rim *= mix(0.10, 1.0, light_wrap);
+	col = mix(col, rim_color, rim * 0.5);
 
 	ALBEDO = col;
-	EMISSION = col * 0.008 + base_highlight * cloud_highlights * 0.008 + rim_color * rim * 0.8;
+	EMISSION = col * 0.008 + base_highlight * cloud_highlights * 0.008 + rim_color * rim * 0.45;
 	float exterior_lightning_filter = interior ? 1.0 : 0.72;
-	EMISSION += lightning_color * (lightning * 1.8 + lightning_glow * 0.32) * exterior_lightning_filter;
+	EMISSION += (lightning_color * lightning * 1.8 + highlight_glow * lightning_glow * 0.32) * exterior_lightning_filter;
 }

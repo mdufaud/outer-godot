@@ -266,6 +266,8 @@ func _update_environment_feedback(delta: float, camera: Camera3D, source: Celest
 		in_atmosphere = BonificationMath.atmosphere_contains(camera.global_position, source.global_position, source.radius, source.atmosphere_scale)
 		wind_target = clampf((atmosphere_radius - distance_to_center) / maxf(atmosphere_radius - source.radius, 0.001), 0.0, 1.0)
 		wind_target *= 1.0 - _underwater_strength
+	if weather_source != null:
+		wind_target = maxf(wind_target, weather_source.get_weather_rain_strength(camera.global_position) * (1.0 - _underwater_strength))
 	var dread := _leviathan.get_dread_factor() if _leviathan != null else 0.0
 	var ambience := 1.0 - dread
 	_ocean_audio.volume_linear = move_toward(_ocean_audio.volume_linear, ocean_target * 0.42 * ambience, delta * 0.6)
