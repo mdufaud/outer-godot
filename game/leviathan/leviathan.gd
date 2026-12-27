@@ -11,6 +11,7 @@ extends Node3D
 const LeviathanModel := preload("res://assets/models/leviathan_rigged.scn")
 const AbyssSkinShader := preload("res://game/leviathan/shaders/abyss_skin.gdshader")
 const MawStormShader := preload("res://game/leviathan/shaders/maw_storm.gdshader")
+const SiphonShader := preload("res://game/leviathan/shaders/siphon.gdshader")
 const RoarScript := preload("res://game/leviathan/leviathan_roar.gd")
 
 const STATE_DORMANT := 0
@@ -64,6 +65,15 @@ const RUSH_RATE := 0.22
 const FEED_SPEED := 560.0
 const FEED_LEAD := 4000.0
 const END_DISTANCE := -THROAT_DEPTH
+# Seen from the day side of a planet, the line opposite the sun runs down through
+# the ground. The creature then comes from this high over the horizon instead, and
+# only turns for the sun once the throat is this far past the player.
+const ARRIVAL_ELEVATION := deg_to_rad(25.0)
+const TURN_LAG := 2500.0
+# The sun starts bleeding into the maw when the creep begins, over this much of it.
+const SIPHON_GROWTH := 1900.0
+const SIPHON_LIGHT_ENERGY := 24.0
+const SIPHON_DEPTH := 3000.0
 const BLACKOUT_DURATION := 2.5
 const DRAW_DISTANCE := START_DISTANCE + BODY_LENGTH + 6000.0
 const ROAR_INTERVAL := 7.5
@@ -95,6 +105,11 @@ var _blackout: ColorRect
 var _roar: LeviathanRoar
 var _camera_far := {}
 var _direction := APPROACH_DIRECTION.normalized()
+var _arrival := _direction
+var _bearing := _direction
+var _siphon: MeshInstance3D
+var _siphon_material := ShaderMaterial.new()
+var _siphon_light: OmniLight3D
 var _up_hint := Vector3.UP
 
 
@@ -167,6 +182,8 @@ func _ready() -> void:
 	_lure_light.position = model_to_pivot(MODEL_LURE)
 	_body_pivot.add_child(_lure_light)
 
+	_build_siphon()
+
 	var layer := CanvasLayer.new()
 	layer.layer = 3
 	add_child(layer)
@@ -179,6 +196,31 @@ func _ready() -> void:
 	_roar = RoarScript.new()
 	_roar.name = "LeviathanRoar"
 	add_child(_roar)
+
+
+func _build_siphon() -> void:
+	_siphon_material.shader = SiphonShader
+	var tube := CylinderMesh.new()
+	tube.radial_segments = 40
+	tube.rings = 80
+	tube.cap_top = false
+	tube.cap_bottom = false
+	_siphon = MeshInstance3D.new()
+	_siphon.name = "SunSiphon"
+	_siphon.mesh = tube
+	_siphon.material_override = _siphon_material
+	_siphon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_siphon.custom_aabb = AABB(Vector3(-3500.0, -3500.0, -500.0), Vector3(7000.0, 7000.0, START_DISTANCE))
+	_siphon.visible = false
+	add_child(_siphon)
+	_siphon_light = OmniLight3D.new()
+	_siphon_light.name = "SiphonGlow"
+	_siphon_light.light_color = Color(1.0, 0.45, 0.15)
+	_siphon_light.light_energy = 0.0
+	_siphon_light.omni_range = 9000.0
+	_siphon_light.shadow_enabled = false
+	_siphon_light.position = Vector3(0.0, 0.0, -900.0)
+	add_child(_siphon_light)
 
 
 # Maps a point measured on the model into pivot space: the middle of the maw
@@ -214,7 +256,9 @@ func summon() -> void:
 	var camera := get_viewport().get_camera_3d()
 	var sun := get_tree().get_first_node_in_group("sun") as Sun
 	if camera != null and sun != null:
-		_direction = spawn_direction(camera.global_position, sun.global_position)
+		_bearing = spawn_direction(camera.global_position, sun.global_position)
+		_arrival = arrival_direction(_bearing, _ground_up(camera.global_position), -camera.global_basis.z)
+		_direction = _arrival
 		_feed_distance = camera.global_position.distance_to(sun.global_position)
 	if camera != null:
 		# Frozen at the summon. Reading the live camera every frame rolled the
@@ -234,6 +278,48 @@ static func spawn_direction(player_position: Vector3, sun_position: Vector3) -> 
 	if bearing.length_squared() < 0.001:
 		return APPROACH_DIRECTION.normalized()
 	return bearing.normalized()
+
+
+# Local up for a viewer whose horizon is a planet, zero in open space.
+func _ground_up(viewer: Vector3) -> Vector3:
+	var gravity := get_node("/root/Gravity") as GravityService
+	var ground := gravity.get_nearest_surface(viewer)
+	if ground == null or viewer.distance_to(ground.global_position) > ground.radius * 2.0:
+		return Vector3.ZERO
+	return (viewer - ground.global_position).normalized()
+
+
+# Where the player sees it rise and come from: opposite the sun when that clears
+# the horizon, else the horizon under it, or the one they face when it is straight
+# down.
+static func arrival_direction(bearing: Vector3, up: Vector3, facing: Vector3) -> Vector3:
+	if up == Vector3.ZERO or bearing.dot(up) >= sin(ARRIVAL_ELEVATION):
+		return bearing
+	var level := bearing.slide(up)
+	if level.length() < 0.35:
+		level = facing.slide(up)
+	if level.length() < 0.01:
+		level = up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.UP)
+	return level.normalized() * cos(ARRIVAL_ELEVATION) + up * sin(ARRIVAL_ELEVATION)
+
+
+# 1 on the line that takes the player, 0 on the one that ends at the sun.
+static func _hunt_weight(distance: float, feed_distance: float) -> float:
+	return smoothstep(feed_distance - THROAT_DEPTH, feed_distance - TURN_LAG, distance)
+
+
+static func heading_at(arrival: Vector3, bearing: Vector3, distance: float, feed_distance: float) -> Vector3:
+	return bearing.slerp(arrival, _hunt_weight(distance, feed_distance))
+
+
+# Maw position measured from the sun.
+static func maw_offset_at(arrival: Vector3, bearing: Vector3, distance: float, feed_distance: float) -> Vector3:
+	var hunting := bearing * feed_distance + arrival * (distance - feed_distance)
+	return (bearing * distance).lerp(hunting, _hunt_weight(distance, feed_distance))
+
+
+static func siphon_at(distance: float, feed_distance: float) -> float:
+	return clampf((_creep_start(feed_distance) - distance) / SIPHON_GROWTH, 0.0, 1.0)
 
 
 # Only meaningful before it starts eating: once a body is gone it stays gone.
@@ -279,14 +365,15 @@ static func distance_at(elapsed: float, feed_distance: float) -> float:
 	var rush_time := _rush_time(feed_distance)
 	if time < rush_time:
 		return rush_target + (START_DISTANCE - rush_target) * exp(-RUSH_RATE * time)
-	var creep_start := minf(rush_target + FEED_SPEED / RUSH_RATE, START_DISTANCE)
-	return maxf(creep_start - FEED_SPEED * (time - rush_time), END_DISTANCE)
+	return maxf(_creep_start(feed_distance) - FEED_SPEED * (time - rush_time), END_DISTANCE)
+
+
+static func _creep_start(feed_distance: float) -> float:
+	return minf(minf(feed_distance + FEED_LEAD, START_DISTANCE) + FEED_SPEED / RUSH_RATE, START_DISTANCE)
 
 
 static func dive_duration(feed_distance: float) -> float:
-	var rush_target := minf(feed_distance + FEED_LEAD, START_DISTANCE)
-	var creep_start := minf(rush_target + FEED_SPEED / RUSH_RATE, START_DISTANCE)
-	return _rush_time(feed_distance) + (creep_start - END_DISTANCE) / FEED_SPEED
+	return _rush_time(feed_distance) + (_creep_start(feed_distance) - END_DISTANCE) / FEED_SPEED
 
 
 # The exponential rush slows to FEED_SPEED here, so the creep takes over without a jolt.
@@ -355,11 +442,13 @@ func _advance(delta: float, sun: Sun) -> float:
 	_body_material.set_shader_parameter("eye_glow", eye_glow_at(_elapsed))
 	_update_rig(presence, maw_open)
 	_update_storm(delta, maw_open)
-	var maw_position := sun.global_position + _direction * distance
+	_direction = heading_at(_arrival, _bearing, distance, _feed_distance)
+	var maw_position := sun.global_position + maw_offset_at(_arrival, _bearing, distance, _feed_distance)
 	# Aimed down the heading rather than at the sun itself: past the sun the two
 	# stop agreeing, and aiming at it would spin the creature round to face what
 	# it already has in its mouth.
 	_place_body(maw_position, maw_position - _direction * BODY_LENGTH, _up_hint)
+	_update_siphon(distance, sun)
 	return distance
 
 
@@ -381,6 +470,23 @@ func _update_storm(delta: float, maw_open: float) -> void:
 	_storm_material.set_shader_parameter("flash", _storm_flash)
 	_body_material.set_shader_parameter("flash", _storm_flash)
 	_storm_light.light_energy = _storm_flash * maw_open * 3.2
+
+
+# The stream arches out ahead of the maw, so it comes in between the fangs and not
+# through a cheek when the sun is off to the side.
+func _update_siphon(distance: float, sun: Sun) -> void:
+	var strength := siphon_at(distance, _feed_distance)
+	_siphon.visible = strength > 0.0
+	_siphon_light.light_energy = strength * SIPHON_LIGHT_ENERGY
+	if strength <= 0.0:
+		return
+	var stream := global_transform * Vector3(0.0, 0.0, SIPHON_DEPTH) - sun.global_position
+	var axis := stream.normalized()
+	var arch := (_up_hint.normalized() * 0.3 - _direction).slide(axis).normalized()
+	_siphon.global_transform = Transform3D(Basis(arch.cross(axis), arch, axis), sun.global_position)
+	_siphon_material.set_shader_parameter("sun_radius", sun.radius)
+	_siphon_material.set_shader_parameter("reach", stream.length() * lerpf(0.15, 1.0, strength))
+	_siphon_material.set_shader_parameter("strength", strength)
 
 
 func _update_rig(presence: float, maw_open: float) -> void:
@@ -480,6 +586,8 @@ func _reset_state() -> void:
 	_storm_material.set_shader_parameter("visibility", 0.0)
 	_storm_material.set_shader_parameter("flash", 0.0)
 	_storm_light.light_energy = 0.0
+	_siphon.visible = false
+	_siphon_light.light_energy = 0.0
 	_storm_flash = 0.0
 	_storm_timer = 0.0
 	_roar.stop()

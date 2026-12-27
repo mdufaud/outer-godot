@@ -49,7 +49,7 @@ void fragment() {
 	if (eye <= 0.0 && bulb <= 0.0 && dither >= occlude) {
 		discard;
 	}
-	// ponytail: no sun glow in the backdrop; the reveal happens opposite the sun.
+	// ponytail: no sun glow in the backdrop; the reveal stays well away from the sun.
 	vec3 backdrop = sky_backdrop(normalize(mat3(INV_VIEW_MATRIX) * VERTEX))
 		* (1.0 - backdrop_darkness * smoothstep(0.1, 0.5, presence));
 	vec4 base = texture(skin_albedo, UV);

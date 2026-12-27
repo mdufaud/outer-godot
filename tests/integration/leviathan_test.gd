@@ -43,6 +43,8 @@ func _run() -> void:
 	_test_maw()
 	_test_throat_contact()
 	_test_spawn_direction()
+	_test_arrival_clears_the_horizon()
+	_test_siphon()
 	_test_aim_holds_the_sun()
 	_test_visual_contract()
 	_test_blackout_keeps_leviathan_visible()
@@ -179,6 +181,47 @@ func _test_spawn_direction() -> void:
 	# A player sitting on the sun has no bearing to spawn behind.
 	_expect(is_equal_approx(LeviathanScript.spawn_direction(sun, sun).length(), 1.0),
 		"A degenerate bearing must still give a unit heading")
+
+
+# On the day side the line opposite the sun runs down through the planet underfoot,
+# which hid the whole sequence: whatever the hour, the creature has to stay above
+# the horizon until it takes the player, and still end up on the sun.
+func _test_arrival_clears_the_horizon() -> void:
+	var bearing := Vector3(0.6, 0.1, 0.79).normalized()
+	for feed: float in [MIRAGE_DISTANCE, TERRA_DISTANCE, CYCLOPS_DISTANCE]:
+		var player := bearing * feed
+		for degrees in range(0, 181, 15):
+			var up := (-bearing).rotated(bearing.cross(Vector3.UP).normalized(), deg_to_rad(degrees))
+			for facing: Vector3 in [Vector3.FORWARD, up, -bearing]:
+				var arrival := LeviathanScript.arrival_direction(bearing, up, facing)
+				_expect(is_equal_approx(arrival.length(), 1.0), "The arrival heading must be a unit vector")
+				for lead: float in [36000.0, 12000.0, 4000.0, 200.0]:
+					var maw := LeviathanScript.maw_offset_at(arrival, bearing, feed + lead, feed)
+					_expect(asin(clampf((maw - player).normalized().dot(up), -1.0, 1.0)) > LeviathanScript.ARRIVAL_ELEVATION - 0.01,
+						"The maw must stay above the horizon %.0f from the player, %d degrees from noon" % [lead, degrees])
+				_expect(_throat_takes(player, arrival, bearing, feed, 0.0), "The throat must still take the player %.0f out" % feed)
+				_expect(_throat_takes(Vector3.ZERO, arrival, bearing, feed, SUN_RADIUS), "The throat must still take the sun")
+	_expect(LeviathanScript.arrival_direction(bearing, Vector3.ZERO, Vector3.FORWARD).is_equal_approx(bearing),
+		"In open space nothing hides the line opposite the sun")
+
+
+func _throat_takes(point: Vector3, arrival: Vector3, bearing: Vector3, feed: float, radius: float) -> bool:
+	var distance := feed + LeviathanScript.FEED_LEAD
+	while distance > LeviathanScript.END_DISTANCE:
+		var heading := LeviathanScript.heading_at(arrival, bearing, distance, feed)
+		var from_maw := point - LeviathanScript.maw_offset_at(arrival, bearing, distance, feed)
+		var local := Basis.looking_at(-heading, Vector3.UP).inverse() * from_maw
+		if LeviathanScript.in_throat(local - Vector3(0.0, 0.0, LeviathanScript.THROAT_DEPTH), radius):
+			return true
+		distance -= 100.0
+	return false
+
+
+func _test_siphon() -> void:
+	for feed: float in [MIRAGE_DISTANCE, TERRA_DISTANCE, CYCLOPS_DISTANCE]:
+		_expect(is_equal_approx(LeviathanScript.siphon_at(LeviathanScript.START_DISTANCE, feed), 0.0), "The sun must be whole while the creature holds station")
+		_expect(is_equal_approx(LeviathanScript.siphon_at(feed + LeviathanScript.FEED_LEAD, feed), 1.0),
+			"The sun must be bleeding before the maw reaches a player %.0f out" % feed)
 
 
 # The head is pointed at the sun by the transform itself, not by an aim curve, so
