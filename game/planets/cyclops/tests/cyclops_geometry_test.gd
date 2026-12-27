@@ -80,16 +80,24 @@ func _test_configuration(radius: float, ocean_level: float, core_radius: float, 
 	_expect(preload_radius <= fade_radius, "%s: storms fade out before they are preloaded" % label)
 	_expect(fade_radius < unload_radius, "%s: storms unload before they have faded out" % label)
 
-	# The sky/water invariant: the funnel foot is pinned to the sea, so its height alone decides
-	# where the crown lands. It must reach into the deck and never pierce the mesh.
+	# The sky/water invariant: the funnel foot is pinned to the sea and its rim ends just beyond the
+	# shell, without leaving the deck.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20260730
 	var minimum_height := INF
 	var maximum_height := -INF
 	for _index in SAMPLE_COUNT:
 		var funnel_height := CyclopsGeometryScript.funnel_height(sea, rng.randf())
-		_expect(sea + funnel_height < deck_center, "%s: funnel crown at %f pierces the deck mesh at %f" % [label, sea + funnel_height, deck_center])
-		_expect(sea + funnel_height > deck_inner, "%s: funnel crown at %f falls short of the deck inner face at %f" % [label, sea + funnel_height, deck_inner])
+		_expect(sea + funnel_height > deck_center, "%s: funnel rim at %f stops short of the deck mesh at %f" % [label, sea + funnel_height, deck_center])
+		_expect(sea + funnel_height < deck_outer, "%s: funnel rim at %f leaves the deck at %f" % [label, sea + funnel_height, deck_outer])
+		var previous := -INF
+		for step in 101:
+			var rise := CyclopsGeometryScript.funnel_rise(sea, funnel_height, float(step) / 100.0)
+			_expect(rise > previous, "%s: a funnel profile folds back at %d%%" % [label, step])
+			previous = rise
+		_expect(is_zero_approx(CyclopsGeometryScript.funnel_rise(sea, funnel_height, 0.0)) and is_equal_approx(previous, funnel_height), "%s: a funnel does not span from the sea to its rim" % label)
+		var last_climb := funnel_height - CyclopsGeometryScript.funnel_rise(sea, funnel_height, 0.99)
+		_expect(last_climb < deck_gap * 0.001, "%s: a trumpet still climbs %f at its rim instead of lying along the deck" % [label, last_climb])
 		minimum_height = minf(minimum_height, funnel_height)
 		maximum_height = maxf(maximum_height, funnel_height)
 

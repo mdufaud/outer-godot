@@ -102,13 +102,13 @@ func _build_bolt(top: Vector3, foot: Vector3, viewer: Vector3) -> ArrayMesh:
 	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var span := top.distance_to(foot)
 	var trunk := _jagged(top, foot, span * 0.16)
-	_add_ribbon(surface, trunk, viewer, span * 0.0042)
+	_add_ribbon(surface, trunk, viewer, body.sea_level() * 0.0012)
 	for _branch in _rng.randi_range(2, 4):
 		var start := _rng.randi_range(4, trunk.size() - 6)
 		var heading := (trunk[start + 1] - trunk[start - 1]).normalized()
 		var bend := heading.cross(viewer - trunk[start]).normalized() * _rng.randf_range(-0.9, 0.9)
 		var tip := trunk[start] + (heading + bend) * span * _rng.randf_range(0.15, 0.35)
-		_add_ribbon(surface, _jagged(trunk[start], tip, span * 0.06), viewer, span * 0.002)
+		_add_ribbon(surface, _jagged(trunk[start], tip, span * 0.06), viewer, body.sea_level() * 0.00057)
 	return surface.commit()
 
 

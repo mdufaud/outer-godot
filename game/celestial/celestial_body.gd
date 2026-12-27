@@ -28,8 +28,17 @@ func get_water_depth(_position_value: Vector3) -> float:
 	return -INF
 
 
+func get_water_rise(_position_value: Vector3) -> float:
+	return 0.0
+
+
 func get_environment_force(_world_position: Vector3) -> Vector3:
 	return Vector3.ZERO
+
+
+# Velocity relative to the body in, the same out unless something there is off limits.
+func constrain_velocity(_world_position: Vector3, relative_velocity: Vector3) -> Vector3:
+	return relative_velocity
 
 
 func has_weather_capability() -> bool:

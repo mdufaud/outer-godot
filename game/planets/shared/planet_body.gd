@@ -21,6 +21,23 @@ const OCEAN_FOAM_COLOR := Color(0.92, 0.98, 1.0)
 const ATMOSPHERE_DITHER_STRENGTH := 0.3
 const ATMOSPHERE_DITHER_SCALE := 3.89
 const ATMOSPHERE_SCATTERING_POINTS := 10
+const CONTACT_FADE_DISTANCE := 15.0
+# The storm waves of ocean_effect.glsl, first WAVE_SHAPE trains: change both together.
+const WAVE_SHRINK := 1.39
+const WAVE_FADE := 0.75
+const WAVE_WEIGHT := 3.288
+const WAVE_MEAN := 0.466
+const WAVE_GAIN := 1.8
+const WAVE_DRAG := 0.3
+const WAVE_RISE_STEP := 0.02
+const WAVE_DIRECTIONS: Array[Vector3] = [
+	Vector3(0.0030, 0.7368, -0.6761),
+	Vector3(-0.6324, -0.3229, -0.7042),
+	Vector3(-0.7154, 0.5648, 0.4115),
+	Vector3(0.1125, -0.9932, -0.0312),
+	Vector3(0.0620, -0.0739, -0.9953),
+	Vector3(-0.8147, -0.2544, -0.5210),
+]
 const MAX_WEATHER_CONTACTS := 9
 const LOD_APPARENT_RADII: Array[float] = [0.15, 0.045]
 # A switch must clear the threshold by this fraction, so a camera parked on it does not flip meshes.
@@ -69,6 +86,7 @@ var cloud_coverage := 0.0
 var material_profile := PlanetShapeProfileScript.EARTH
 var weather_enabled := false
 var weather_contact_count := 0
+var _contact_distances := PackedFloat32Array()
 
 var _terrain: MeshInstance3D
 var _terrain_outgoing: MeshInstance3D
@@ -228,7 +246,52 @@ func get_clearance_radius(planet_config: PlanetConfig) -> float:
 func get_water_depth(position_value: Vector3) -> float:
 	if not has_ocean:
 		return -INF
-	return sea_level() - position_value.distance_to(global_position)
+	var offset := position_value - global_position
+	var depth := sea_level() - offset.length()
+	if _drawn_swell_height() <= 0.0 or depth < -sea_level() * 0.3 or offset.length_squared() < 1.0:
+		return depth
+	var height := wave_height(offset, PlanetEffects.sea_time())
+	if _weather_feature != null:
+		height = _weather_feature.shape_sea(offset, height, PlanetEffects.sea_time())
+	return depth + height
+
+
+# Vertical speed of the water there: a wave carries what floats in it, less and less with depth.
+func get_water_rise(position_value: Vector3) -> float:
+	if not has_ocean or _drawn_swell_height() <= 0.0:
+		return 0.0
+	var depth := get_water_depth(position_value)
+	if depth <= 0.0:
+		return 0.0
+	var offset := position_value - global_position
+	var now := PlanetEffects.sea_time()
+	var rise := (wave_height(offset, now + WAVE_RISE_STEP) - wave_height(offset, now - WAVE_RISE_STEP)) / (WAVE_RISE_STEP * 2.0)
+	return rise * exp(-depth * TAU / ocean_swell_wavelength)
+
+
+func has_drawn_waves() -> bool:
+	return _drawn_swell_height() > 0.0
+
+
+func _drawn_swell_height() -> float:
+	return 0.0 if quality_profile == "mobile_low" else ocean_swell_height
+
+
+# Height of the drawn sea over its mean level, towards an offset from the planet centre.
+func wave_height(offset: Vector3, time: float) -> float:
+	var point := offset.normalized() * sea_level()
+	var wavenumber := TAU / maxf(ocean_swell_wavelength, 1.0)
+	var weight := 1.0
+	var total := 0.0
+	for train in WAVE_DIRECTIONS.size():
+		var heading := WAVE_DIRECTIONS[train]
+		var turn := point.dot(heading) * wavenumber - ocean_swell_speed * sqrt(wavenumber) * time + 1.7 * train
+		var crest := exp(sin(turn) - 1.0)
+		total += crest * weight
+		point -= heading * (crest * cos(turn) * WAVE_DRAG / wavenumber)
+		wavenumber *= WAVE_SHRINK
+		weight *= WAVE_FADE
+	return _drawn_swell_height() * WAVE_GAIN * (total / WAVE_WEIGHT - WAVE_MEAN)
 
 
 # Shapes count only on the body itself, and the ground probes have to start above them.
@@ -298,6 +361,12 @@ func get_environment_force(world_position: Vector3) -> Vector3:
 	if _weather_feature != null:
 		return _weather_feature.get_environment_force(world_position)
 	return Vector3.ZERO
+
+
+func constrain_velocity(world_position: Vector3, relative_velocity: Vector3) -> Vector3:
+	if _weather_feature != null:
+		return _weather_feature.constrain_velocity(world_position, relative_velocity)
+	return relative_velocity
 
 
 func has_weather_capability() -> bool:
@@ -622,11 +691,10 @@ func _build_ocean() -> void:
 		return
 	var foam_distance := ocean_foam_distance
 	var refraction_strength := ocean_refraction_strength
-	var swell_height := ocean_swell_height
+	var swell_height := _drawn_swell_height()
 	if quality_profile == "mobile_low":
 		foam_distance = ocean_foam_distance * 0.65
 		refraction_strength = 0.0
-		swell_height = 0.0
 	var ambient_color := Color(0.0, 0.0, 0.0)
 	var ambient_strength := 0.0
 	var sky_diffusion := 0.0
@@ -764,19 +832,7 @@ func _refresh_effect_transform_params() -> void:
 		_ocean_params[5] = direction.y
 		_ocean_params[6] = direction.z
 		_ocean_params[23] = _ocean_ambient_strength + weather_flash
-		var contacts := get_weather_contacts()
-		var weather_visibility := get_weather_visibility()
-		for index in weather_contact_count:
-			var offset := 44 + index * 4
-			if index < contacts.size() and is_instance_valid(contacts[index]):
-				var contact := contacts[index]
-				var contact_position := contact.global_position
-				_ocean_params[offset] = contact_position.x
-				_ocean_params[offset + 1] = contact_position.y
-				_ocean_params[offset + 2] = contact_position.z
-				_ocean_params[offset + 3] = float(contact.get_meta("radius")) * weather_visibility
-			else:
-				_ocean_params[offset + 3] = 0.0
+		_upload_weather_contacts()
 	if not _atmosphere_params.is_empty():
 		_atmosphere_params[0] = global_position.x
 		_atmosphere_params[1] = global_position.y
@@ -784,6 +840,47 @@ func _refresh_effect_transform_params() -> void:
 		_atmosphere_params[8] = direction.x
 		_atmosphere_params[9] = direction.y
 		_atmosphere_params[10] = direction.z
+
+
+# Sends the contacts nearest to the camera, in contact order. One fades to nothing as it nears the
+# distance of the first contact left out, so the list changes without popping.
+func _upload_weather_contacts() -> void:
+	var contacts := get_weather_contacts()
+	var visibility := get_weather_visibility()
+	var camera := get_viewport().get_camera_3d()
+	var viewpoint := camera.global_position if camera != null else global_position
+	_contact_distances.resize(contacts.size())
+	for index in contacts.size():
+		_contact_distances[index] = viewpoint.distance_to(contacts[index].global_position) if is_instance_valid(contacts[index]) else INF
+	var cutoff := INF
+	for index in contacts.size():
+		if camera != null and _contact_rank(index) == weather_contact_count:
+			cutoff = _contact_distances[index]
+	var slot := 0
+	for index in contacts.size():
+		if slot >= weather_contact_count:
+			break
+		if not is_instance_valid(contacts[index]) or _contact_rank(index) >= weather_contact_count:
+			continue
+		var contact := contacts[index]
+		var contact_position := contact.global_position
+		var fade := clampf((cutoff - _contact_distances[index]) / CONTACT_FADE_DISTANCE, 0.0, 1.0)
+		var offset := 44 + slot * 4
+		_ocean_params[offset] = contact_position.x
+		_ocean_params[offset + 1] = contact_position.y
+		_ocean_params[offset + 2] = contact_position.z
+		_ocean_params[offset + 3] = float(contact.get_meta("radius")) * visibility * fade
+		slot += 1
+	for empty in range(slot, weather_contact_count):
+		_ocean_params[44 + empty * 4 + 3] = 0.0
+
+
+func _contact_rank(index: int) -> int:
+	var rank := 0
+	for other in _contact_distances.size():
+		if _contact_distances[other] < _contact_distances[index] or (_contact_distances[other] == _contact_distances[index] and other < index):
+			rank += 1
+	return rank
 
 
 func get_generator_error() -> String:

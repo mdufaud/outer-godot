@@ -21,7 +21,7 @@ func configure_planet(config: PlanetConfig) -> void:
 	config.ocean.level = config.radius * (20.0 / 145.0)
 	config.ocean.shallow_color = Color(0.008, 0.065, 0.06)
 	config.ocean.deep_color = Color(0.0015, 0.012, 0.014)
-	config.ocean.wave_strength = 0.9
+	config.ocean.wave_strength = 0.5
 	config.ocean.wave_scale = 9.0
 	config.ocean.wave_speed = 1.35
 	config.ocean.smoothness = 0.94
@@ -31,9 +31,10 @@ func configure_planet(config: PlanetConfig) -> void:
 	config.ocean.foam_scale = 2.3
 	config.ocean.foam_distance = 1.7
 	config.ocean.refraction_strength = 0.0015
-	config.ocean.swell_height = 3.2
-	config.ocean.swell_wavelength = 34.0
-	config.ocean.swell_speed = 0.55
+	config.ocean.swell_height = 6.0
+	config.ocean.swell_wavelength = 46.0
+	# Waves on deep water: the square root of gravity.
+	config.ocean.swell_speed = sqrt(config.surface_gravity)
 	config.ocean.underwater_tint = Color(0.004, 0.045, 0.05)
 	config.ocean.underwater_darkness = 0.72
 	config.atmosphere.enabled = false

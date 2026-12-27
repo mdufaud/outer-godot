@@ -155,6 +155,7 @@ func _boot() -> void:
 
 
 func _process(delta: float) -> void:
+	PlanetEffects.advance_sea(delta)
 	var camera := get_viewport().get_camera_3d()
 	var nearest: PlanetBody = null
 	var reference: CelestialBody = null

@@ -16,6 +16,7 @@ const BlitShader := preload("res://game/rendering/shaders/blit_effect.glsl")
 const OceanWaveATexture := preload("res://assets/shared/ocean_textures/wave_a.png")
 const OceanWaveBTexture := preload("res://assets/shared/ocean_textures/wave_b.png")
 const OceanFoamTexture := preload("res://assets/shared/ocean_textures/water_foam.png")
+const StormFoamTexture := preload("res://assets/shared/ocean_textures/storm_foam.png")
 const OceanCausticTexture := preload("res://assets/shared/ocean_textures/caustics.png")
 const BlueNoiseTexture := preload("res://assets/shared/planet_textures/blue_noise.png")
 
@@ -40,6 +41,7 @@ var _ocean_data := PackedFloat32Array()
 var _atmosphere_data := PackedFloat32Array()
 var _lut_textures: Array[RID] = []
 var _time := 0.0
+static var _sea_clock := 0.0
 
 var _initialized := false
 var _shaders := {}
@@ -113,7 +115,7 @@ func update_from_bodies(camera_position: Vector3, candidates: Array) -> void:
 	_ocean_data = ocean_data
 	_atmosphere_data = atmosphere_data
 	_lut_textures = lut_textures
-	_time = float(Time.get_ticks_msec()) * 0.001
+	_time = sea_time()
 	_mutex.unlock()
 
 
@@ -147,6 +149,15 @@ func _notification(what: int) -> void:
 		for resource in group:
 			if resource.is_valid():
 				rendering_device.free_rid(resource)
+
+
+# Clock of the drawn waves: whatever floats on them reads the same one, and it stops with the game.
+static func sea_time() -> float:
+	return _sea_clock
+
+
+static func advance_sea(delta: float) -> void:
+	_sea_clock += delta
 
 
 func _render_callback(callback_type: int, render_data: RenderData) -> void:
@@ -288,7 +299,7 @@ func _initialize_resources(rendering_device: RenderingDevice) -> bool:
 	_ocean_buffer = rendering_device.storage_buffer_create(MAX_BODIES * OCEAN_FLOATS * 4)
 	_atmosphere_buffer = rendering_device.storage_buffer_create(MAX_BODIES * ATMOSPHERE_FLOATS * 4)
 	_noise_lattice = _create_noise_lattice(rendering_device)
-	for entry in [["wave_a", OceanWaveATexture], ["wave_b", OceanWaveBTexture], ["foam", OceanFoamTexture], ["caustic", OceanCausticTexture], ["blue_noise", BlueNoiseTexture]]:
+	for entry in [["wave_a", OceanWaveATexture], ["wave_b", OceanWaveBTexture], ["foam", OceanFoamTexture], ["storm_foam", StormFoamTexture], ["caustic", OceanCausticTexture], ["blue_noise", BlueNoiseTexture]]:
 		_static_textures[entry[0]] = RenderingServer.texture_get_rd_texture((entry[1] as Texture2D).get_rid())
 	_initialized = true
 	return true
@@ -344,6 +355,7 @@ func _refresh_uniform_sets(rendering_device: RenderingDevice, color: RID, depth:
 			_sampler_uniform(5, "repeat", _static_textures["foam"]),
 			_buffer_uniform(6, _ocean_buffer),
 			_sampler_uniform(7, "repeat", _static_textures["caustic"]),
+			_sampler_uniform(8, "repeat", _static_textures["storm_foam"]),
 		], _shaders["ocean"], 0)
 		_uniform_sets["atmosphere_%d" % suffix] = rendering_device.uniform_set_create([
 			_sampler_uniform(0, "screen", source),

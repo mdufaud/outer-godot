@@ -36,6 +36,7 @@ var _fast_time_enabled := false
 var _fast_time_on_surface := false
 var _stored_velocity := Vector3.ZERO
 var _jump_hold_time := -1.0
+var _water_rise := 0.0
 var _jetpack_armed := true
 var _free_look := false
 
@@ -130,6 +131,7 @@ func _physics_process(delta: float) -> void:
 		_apply_look(look_stick * STICK_LOOK_SPEED * delta / MOUSE_SENS)
 	if _fast_time_enabled and not _fast_time_on_surface:
 		velocity = Vector3.ZERO
+		_water_rise = 0.0
 		frame_source = null
 		frame_velocity = Vector3.ZERO
 		_update_prompt()
@@ -198,12 +200,16 @@ func _physics_process(delta: float) -> void:
 	var swimming := water_depth > 0.2
 	var movement_basis := global_basis if grounded and not swimming else camera.global_basis
 	var wish_dir := movement_basis * Vector3(input_2d.x, 0.0, input_2d.y)
+	# Swimming is relative to the water, and the water goes up and down with the waves.
+	var water_rise := reference_source.get_water_rise(global_position) if swimming else 0.0
 	if swimming:
+		relative_velocity -= up_dir * _water_rise
 		var swim_target := wish_dir.limit_length(1.0) * WALK_SPEED
 		relative_velocity = relative_velocity.lerp(swim_target, 1.0 - exp(-SWIM_DRAG * delta))
 		relative_velocity += up_dir * Input.get_axis("sprint", "jump") * WATER_JETPACK_ACCEL * delta
 		var submerged := clampf((water_depth + PLAYER_HALF_HEIGHT) / (PLAYER_HALF_HEIGHT * 2.0), 0.0, 1.0)
 		relative_gravity *= 1.0 - submerged * WATER_BUOYANCY
+		relative_velocity += up_dir * water_rise
 	elif grounded:
 		var v_vert := up_dir * relative_velocity.dot(up_dir)
 		var v_horiz := relative_velocity - v_vert
@@ -237,6 +243,7 @@ func _physics_process(delta: float) -> void:
 			_jump_hold_time = -1.0
 		if Input.is_action_pressed("brake"):
 			relative_velocity = relative_velocity.move_toward(Vector3.ZERO, JETPACK_BRAKE * delta)
+	_water_rise = water_rise
 	relative_velocity += environment_force * delta
 
 	# CharacterBody3D judges floor snap, slope and collision sweeps against
@@ -246,6 +253,8 @@ func _physics_process(delta: float) -> void:
 	# position offset instead, and move only the relative velocity.
 	global_position += frame_offset
 	velocity = relative_velocity + relative_gravity * delta
+	if reference_source != null:
+		velocity = reference_source.constrain_velocity(global_position, velocity)
 	move_and_slide()
 	# Snap only keeps contact while walking on a moving body: never let it catch
 	# a fall, or the last centimeters feel magnetic.
@@ -273,6 +282,7 @@ func set_fast_time_enabled(enabled: bool) -> void:
 			frame_position = surface_source.global_position
 		else:
 			velocity = Vector3.ZERO
+			_water_rise = 0.0
 			frame_source = null
 			frame_velocity = Vector3.ZERO
 	else:
@@ -312,6 +322,7 @@ func set_piloting(value: bool) -> void:
 	collider.disabled = value
 	camera.current = not value
 	velocity = Vector3.ZERO
+	_water_rise = 0.0
 	frame_source = null
 	_jump_hold_time = -1.0
 	_jetpack_armed = true
@@ -323,6 +334,7 @@ func set_piloting(value: bool) -> void:
 func reset(t: Transform3D, inherited_velocity := Vector3.ZERO) -> void:
 	global_transform = t
 	velocity = inherited_velocity
+	_water_rise = 0.0
 	frame_source = null
 	camera.rotation = Vector3.ZERO
 	_jump_hold_time = -1.0

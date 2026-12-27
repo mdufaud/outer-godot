@@ -87,8 +87,9 @@ static func _test_ocean(body: PlanetBody, directions: Array[Vector3], report: Re
 				return
 		return
 	var sea := body.sea_level()
-	report.expect(body.get_water_depth(body.global_position + Vector3.UP * (sea - 1.0)) > 0.0, "%s: no water just below the sea surface" % label)
-	report.expect(body.get_water_depth(body.global_position + Vector3.UP * (sea + 1.0)) < 0.0, "%s: water reported above the sea surface" % label)
+	var clear := 1.0 + body.ocean_swell_height
+	report.expect(body.get_water_depth(body.global_position + Vector3.UP * (sea - clear)) > 0.0, "%s: no water just below the sea surface" % label)
+	report.expect(body.get_water_depth(body.global_position + Vector3.UP * (sea + clear)) < 0.0, "%s: water reported above the sea surface" % label)
 	var wet := 0
 	var deepest := INF
 	for direction in directions:

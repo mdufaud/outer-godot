@@ -10,6 +10,7 @@ layout(set = 0, binding = 3) uniform sampler2D wave_normal_a;
 layout(set = 0, binding = 4) uniform sampler2D wave_normal_b;
 layout(set = 0, binding = 5) uniform sampler2D foam_texture;
 layout(set = 0, binding = 7) uniform sampler2D caustic_texture;
+layout(set = 0, binding = 8) uniform sampler2D storm_foam_texture;
 
 struct OceanBody {
 	vec4 centre_radius;
@@ -38,9 +39,42 @@ layout(push_constant, std430) uniform Params {
 
 const float MAX_DISTANCE = 1000000.0;
 const float TAU = 6.28318530718;
-const vec3 SWELL_AXIS = vec3(0.4211, 0.8321, -0.3609);
-const vec3 SWELL_DIRECTION_A = vec3(0.7783, 0.1896, 0.5987);
-const vec3 SWELL_DIRECTION_B = vec3(-0.3109, 0.6620, 0.6820);
+// Storm waves: trains crossing the planet, each shorter than the one before. PlanetBody.wave_height()
+// repeats the first WAVE_SHAPE of them for the physics: change both together.
+const int WAVE_SHAPE = 6;
+const int WAVE_TOTAL = 10;
+const float WAVE_SHRINK = 1.39;
+const float WAVE_FADE = 0.75;
+const float WAVE_WEIGHT = 3.288;
+const float WAVE_MEAN = 0.466;
+const float WAVE_GAIN = 1.8;
+const float WAVE_DRAG = 0.3;
+const vec3 WAVE_DIRECTIONS[10] = vec3[10](
+	vec3(0.0030, 0.7368, -0.6761),
+	vec3(-0.6324, -0.3229, -0.7042),
+	vec3(-0.7154, 0.5648, 0.4115),
+	vec3(0.1125, -0.9932, -0.0312),
+	vec3(0.0620, -0.0739, -0.9953),
+	vec3(-0.8147, -0.2544, -0.5210),
+	vec3(-0.5187, 0.6803, -0.5178),
+	vec3(-0.6588, 0.6515, 0.3762),
+	vec3(0.3871, 0.8346, -0.3920),
+	vec3(-0.8890, -0.4338, -0.1469)
+);
+// Water sucked up into a tornado: height over the contact radius, and where it starts and ends in radii.
+const float LIFT_HEIGHT = 0.42;
+const float LIFT_FOOT = 0.85;
+const float LIFT_FOOT_POLAR = 1.05;
+const float LIFT_CURVE = 2.6;
+// Steepest rise of the open sea and of the lifted water, ribs included.
+const float SEA_STEEPEST = 0.85;
+const float LIFT_STEEPEST = 2.6;
+const float WHIRL_REACH = 1.9;
+const float WHIRL_REACH_POLAR = 1.75;
+const float WHIRL_ARMS = 5.0;
+const float WHIRL_TWIST = 2.2;
+const float WHIRL_TURN = 7.0;
+const float FOAM_TILE = 18.0;
 
 float swell_hash(vec3 cell) {
 	vec3 scrambled = fract(cell * 0.1031);
@@ -67,36 +101,135 @@ float swell_noise(vec3 position) {
 	);
 }
 
-// Rodrigues rotation. The swell octaves advect by rotating the sample direction
-// rather than translating it, so the noise coordinates stay bounded no matter
-// how long the session runs.
-vec3 rotate_about(vec3 direction, vec3 axis, float angle) {
-	float cosine = cos(angle);
-	float sine = sin(angle);
-	return direction * cosine + cross(axis, direction) * sine + axis * dot(axis, direction) * (1.0 - cosine);
-}
-
-// Signed [-1, 1] swell profile: two travelling plane-wave trains give the crests
-// a direction, an FBM breaks them up. Zero mean, so the average ocean radius is
-// exactly the radius physics uses.
-float swell_field(vec3 position, float wavenumber, float phase) {
-	vec3 direction = normalize(position);
-	float train_a = sin(dot(position, SWELL_DIRECTION_A) * wavenumber - phase);
-	float train_b = sin(dot(position, SWELL_DIRECTION_B) * wavenumber * 1.63 - phase * 1.37);
-	float frequency = length(position) * wavenumber;
-	float rate = phase * 0.05;
+// Height of the storm waves in metres, never beyond +-body.swell.x, and their slope.
+// Trains too short for a pixel stop bending the normal.
+float storm_waves(OceanBody body, vec3 position, float time, int count, float footprint, out vec3 slope) {
+	float wavenumber = TAU / max(body.swell.y, 1.0);
 	float weight = 1.0;
 	float total = 0.0;
-	float normalisation = 0.0;
-	for (int octave = 0; octave < 3; octave++) {
-		total += swell_noise(rotate_about(direction, SWELL_AXIS, rate) * frequency) * weight;
-		normalisation += weight;
-		frequency *= 2.13;
-		rate *= -1.63;
-		weight *= 0.5;
+	slope = vec3(0.0);
+	for (int train = 0; train < count; train++) {
+		vec3 heading = WAVE_DIRECTIONS[train];
+		float turn = dot(position, heading) * wavenumber - body.swell.z * sqrt(wavenumber) * time + 1.7 * float(train);
+		float crest = exp(sin(turn) - 1.0);
+		float lean = crest * cos(turn);
+		if (train < WAVE_SHAPE) {
+			total += crest * weight;
+		}
+		slope += heading * (lean * wavenumber * weight * (train < WAVE_SHAPE ? 1.0 : 0.5) * (1.0 - smoothstep(0.6, 2.2, footprint * wavenumber)));
+		position -= heading * (lean * WAVE_DRAG / wavenumber);
+		wavenumber *= WAVE_SHRINK;
+		weight *= WAVE_FADE;
 	}
-	float detail = total / normalisation * 2.0 - 1.0;
-	return train_a * 0.46 + train_b * 0.28 + detail * 0.26;
+	slope *= body.swell.x * WAVE_GAIN / WAVE_WEIGHT;
+	return body.swell.x * WAVE_GAIN * (total / WAVE_WEIGHT - WAVE_MEAN);
+}
+
+float whirl_reach(float radius) {
+	return mix(WHIRL_REACH, WHIRL_REACH_POLAR, smoothstep(32.0, 45.0, radius));
+}
+
+float lift_foot(float radius) {
+	return mix(LIFT_FOOT, LIFT_FOOT_POLAR, smoothstep(32.0, 45.0, radius));
+}
+
+float lift_height(float radius) {
+	return LIFT_HEIGHT * radius * smoothstep(2.0, 10.0, radius);
+}
+
+// Whirlpools are vec4(axis from the planet centre, contact radius); q is the range from the axis in radii.
+float whirl_q(vec3 position, vec4 whirl, float ocean_radius) {
+	if (whirl.w <= 0.0) {
+		return MAX_DISTANCE;
+	}
+	return distance(normalize(position), whirl.xyz) * ocean_radius / whirl.w;
+}
+
+// Angle that stays constant along the spiral arms, turning like the swirl force, cross(axis, inward).
+float whirl_wound(vec3 up, vec4 whirl, float q, float time) {
+	vec3 side = normalize(cross(whirl.xyz, vec3(0.31, 0.90, 0.29)));
+	vec3 offset = up - whirl.xyz;
+	return atan(dot(offset, cross(whirl.xyz, side)), dot(offset, side)) - WHIRL_TWIST * log(q + 0.3) + TAU * fract(time / WHIRL_TURN);
+}
+
+// Share of its full height that the water reaches at q: a cone hollowed like a trumpet.
+float whirl_climb(float q, float limit, float radius) {
+	return pow(clamp((limit - q) / (limit - lift_foot(radius)), 0.0, 1.0), LIFT_CURVE);
+}
+
+// Water drawn up into the funnel, with ribs winding up it.
+float whirl_lift(vec3 position, vec4 whirl, float ocean_radius, float time) {
+	float q = whirl_q(position, whirl, ocean_radius);
+	float limit = whirl_reach(whirl.w);
+	if (q >= limit) {
+		return 0.0;
+	}
+	float climb = whirl_climb(q, limit, whirl.w);
+	float wound = whirl_wound(normalize(position), whirl, q, time);
+	float ribs = sin(wound * WHIRL_ARMS) * 0.17 + sin(wound * 13.0 + q * 3.0) * 0.05;
+	return lift_height(whirl.w) * climb * (1.0 + ribs);
+}
+
+// Metres left before the lifted water, negative inside it.
+float whirl_edge(vec3 position, vec4 whirl, float ocean_radius) {
+	return whirl.w > 0.0 ? (whirl_q(position, whirl, ocean_radius) - whirl_reach(whirl.w)) * whirl.w : MAX_DISTANCE;
+}
+
+// Share of the steepest rise of the lifted water that a ray may meet a little further in.
+float whirl_steepness(vec3 position, vec4 whirl, float ocean_radius) {
+	if (whirl.w <= 0.0) {
+		return 0.0;
+	}
+	float limit = whirl_reach(whirl.w);
+	return pow(clamp((limit + 0.15 - whirl_q(position, whirl, ocean_radius)) / (limit - lift_foot(whirl.w)), 0.0, 1.0), LIFT_CURVE - 1.0);
+}
+
+// The one definition of the sea surface above the mean radius.
+float surface_offset(OceanBody body, vec3 position, float time, vec4 first, vec4 second) {
+	vec3 slope;
+	float radius = body.centre_radius.w;
+	// Read on the mean sphere: the physics knows a direction, not the height it is looking for.
+	float height = storm_waves(body, normalize(position) * radius, time, WAVE_SHAPE, 0.0, slope);
+	float calm = 0.0;
+	float lift = 0.0;
+	if (first.w > 0.0) {
+		calm = whirl_climb(whirl_q(position, first, radius), whirl_reach(first.w), first.w);
+		lift = whirl_lift(position, first, radius, time);
+	}
+	if (second.w > 0.0) {
+		calm = max(calm, whirl_climb(whirl_q(position, second, radius), whirl_reach(second.w), second.w));
+		lift += whirl_lift(position, second, radius, time);
+	}
+	return height * (1.0 - 0.6 * calm) + lift;
+}
+
+// The first two whirlpools whose lifted water this ray can meet, nearest first.
+void whirls_on_ray(OceanBody body, vec3 origin, vec3 direction, out vec4 first, out vec4 second) {
+	first = vec4(0.0);
+	second = vec4(0.0);
+	float first_along = MAX_DISTANCE;
+	float second_along = MAX_DISTANCE;
+	for (int index = 0; index < 9; index++) {
+		vec4 contact = body.storm_contacts[index];
+		if (contact.w <= 0.0) {
+			continue;
+		}
+		vec3 offset = contact.xyz - origin;
+		float along = max(dot(offset, direction), 0.0);
+		if (length(offset - direction * along) > contact.w * whirl_reach(contact.w) * 1.1) {
+			continue;
+		}
+		vec4 whirl = vec4(normalize(contact.xyz - body.centre_radius.xyz), contact.w);
+		if (along < first_along) {
+			second = first;
+			second_along = first_along;
+			first = whirl;
+			first_along = along;
+		} else if (along < second_along) {
+			second = whirl;
+			second_along = along;
+		}
+	}
 }
 
 vec2 ray_sphere(vec3 centre, float radius, vec3 origin, vec3 direction) {
@@ -241,29 +374,39 @@ vec3 lava_colour(vec3 p, float time) {
 	return crust + glow * smoothstep(0.06, 0.5, heat);
 }
 
-// Foam wound around the foot of each tornado, and torn off the crests in between.
-float storm_foam(OceanBody body, vec3 point, vec3 up, float crest, float time) {
-	float torn = swell_noise(point * 0.55 + vec3(time * 0.5, 0.0, 0.0)) * 0.6 + swell_noise(point * 1.9 - vec3(0.0, time * 0.7, 0.0)) * 0.4;
-	float foam = smoothstep(0.15, 0.75, crest) * smoothstep(0.52, 0.78, torn) * 0.5;
-	for (int index = 0; index < 9; index++) {
-		float reach = body.storm_contacts[index].w * 2.6;
-		if (reach <= 0.0) {
-			continue;
-		}
-		vec3 offset = point + body.centre_radius.xyz - body.storm_contacts[index].xyz;
-		float range = length(offset - up * dot(offset, up));
-		if (range > reach) {
-			continue;
-		}
-		vec3 axis = normalize(body.storm_contacts[index].xyz - body.centre_radius.xyz);
-		vec3 side = normalize(cross(axis, vec3(0.31, 0.90, 0.29)));
-		float closeness = 1.0 - range / reach;
-		float turn = atan(dot(offset, cross(axis, side)), dot(offset, side)) - closeness * closeness * 9.0 + time * 1.3;
-		vec3 wound = vec3(cos(turn), sin(turn), range * 0.16) * vec3(3.0, 3.0, 1.0);
-		float streaks = swell_noise(wound + 11.0) * 0.6 + swell_noise(wound * 2.7) * 0.4;
-		foam = max(foam, smoothstep(0.62 - closeness * 0.42, 0.95 - closeness * 0.35, streaks) * smoothstep(0.0, 0.25, closeness));
+// Share of the sea under foam where it opens into holes; the pattern is spread evenly over 0..1.
+float foam_share(float pattern, float cover, float footprint) {
+	return mix(smoothstep(-0.10, 0.12, pattern - (1.0 - cover)), cover, smoothstep(0.35, 1.6, footprint));
+}
+
+// White torn off the crests of the storm waves.
+float crest_foam(vec3 point, vec3 up, float crest, float footprint) {
+	float cover = smoothstep(0.24, 0.85, crest) * 0.62;
+	if (cover <= 0.01) {
+		return 0.0;
 	}
-	return foam;
+	float lod = max(log2(footprint * 1024.0 / FOAM_TILE), 0.0);
+	vec3 weight = pow(abs(up), vec3(4.0));
+	weight /= weight.x + weight.y + weight.z;
+	float pattern = textureLod(storm_foam_texture, point.zy / FOAM_TILE, lod).g * weight.x
+		+ textureLod(storm_foam_texture, point.xz / FOAM_TILE, lod).g * weight.y
+		+ textureLod(storm_foam_texture, point.xy / FOAM_TILE, lod).g * weight.z;
+	return foam_share(pattern, cover, footprint) * mix(0.55, 1.0, pattern);
+}
+
+// Torn streaks drawn up along the ribs of the lifted water, thicker towards the funnel.
+float whirl_streaks(vec3 up, vec4 whirl, float q, float climb, float ocean_radius, float footprint, float time, out float strands) {
+	float wound = whirl_wound(up, whirl, q, time);
+	float across = max(q * whirl.w, 1.0) * TAU / 6.0;
+	float lod = max(log2(footprint * 1024.0 / across), 0.0);
+	vec2 uv = vec2(wound / TAU * 6.0, q * 0.55 + fract(time * 0.13));
+	vec3 coarse = textureLod(storm_foam_texture, uv, lod).rgb;
+	float fine = textureLod(storm_foam_texture, vec2(uv.x * 3.0, uv.y * 2.0 + 0.4), lod + 1.6).g;
+	float pattern = clamp(0.5 + (coarse.g - 0.5) * 0.75 + (fine - 0.5) * 0.55, 0.0, 1.0);
+	float rib = 0.5 + 0.5 * sin(wound * WHIRL_ARMS);
+	strands = clamp(0.5 + (textureLod(storm_foam_texture, vec2(uv.x, uv.y * 0.35), lod + 2.5).b - 0.5) * 1.6 + (rib - 0.5) * 0.4, 0.0, 1.0);
+	float cover = smoothstep(0.02, 0.9, climb) * mix(0.26, 0.74, rib * rib);
+	return foam_share(pattern, cover, footprint);
 }
 
 void main() {
@@ -301,26 +444,32 @@ void main() {
 	vec3 underwater_tint = body.underwater.rgb;
 	float underwater_darkness = body.underwater.w;
 	float swell_amplitude = body.swell.x;
-	float swell_wavenumber = TAU / max(body.swell.y, 1.0);
 	float time = params.camera_position.w;
-	float swell_phase = time * body.swell.z;
 
 	vec2 ndc = screen_uv * 2.0 - 1.0;
 	vec4 near_point = params.inverse_view_projection * vec4(ndc, 1.0, 1.0);
 	vec3 camera_position = params.camera_position.xyz;
 	vec3 ray_direction = normalize(near_point.xyz / near_point.w - camera_position);
 
-	// Traced against the crest sphere, then relaxed down onto the displaced
+	// Traced from the crest sphere, then marched down onto the displaced
 	// radius, so the swell owns the silhouette instead of being painted on a
 	// mathematically perfect arc.
 	vec3 camera_offset = camera_position - planet_centre;
 	float camera_surface_radius = ocean_radius;
-	if (swell_amplitude > 0.0) {
-		camera_surface_radius += swell_amplitude * swell_field(
-			normalize(camera_offset) * ocean_radius, swell_wavenumber, swell_phase
-		);
-	}
+	bool has_whirls = exterior_murk > 0.5 && !is_lava;
+	vec4 whirl = vec4(0.0);
+	vec4 second_whirl = vec4(0.0);
 	float trace_radius = ocean_radius + swell_amplitude;
+	if (swell_amplitude > 0.0) {
+		vec4 camera_whirl = vec4(0.0);
+		vec4 camera_second = vec4(0.0);
+		if (has_whirls) {
+			whirls_on_ray(body, camera_position, vec3(0.0), camera_whirl, camera_second);
+			whirls_on_ray(body, camera_position, ray_direction, whirl, second_whirl);
+			trace_radius += 1.2 * max(lift_height(whirl.w), lift_height(second_whirl.w));
+		}
+		camera_surface_radius += surface_offset(body, normalize(camera_offset) * ocean_radius, time, camera_whirl, camera_second);
+	}
 	vec2 hit = ray_sphere(planet_centre, trace_radius, camera_position, ray_direction);
 	float scene_distance_value = scene_distance(screen_uv);
 	float ocean_depth = min(hit.y, scene_distance_value - hit.x);
@@ -336,19 +485,42 @@ void main() {
 	float surface_distance = hit.x;
 	float far_distance = hit.x + hit.y;
 	if (swell_amplitude > 0.0 && length(camera_offset) > camera_surface_radius) {
-		for (int relaxation = 0; relaxation < 3; relaxation++) {
+		// Steps that cannot jump over a crest: the gap closes no faster than the ray sinks plus
+		// the steepest rise of the sea, so the nearest wave hides the ones behind it.
+		int march_steps = whirl.w > 0.0 ? 72 : 56;
+		float gap = 0.0;
+		float step_length = 0.0;
+		float closing = 1.0;
+		for (int march = 0; march < march_steps; march++) {
 			vec3 probe = camera_position + ray_direction * surface_distance - planet_centre;
 			float probe_radius = length(probe);
-			vec3 probe_normal = probe / max(probe_radius, 0.0001);
-			float target_radius = ocean_radius + swell_amplitude * swell_field(probe, swell_wavenumber, swell_phase);
-			// Newton step along the ray. The slope clamp keeps grazing rays from
-			// exploding; the delta clamp keeps them inside the traced shell, so a
-			// ray that skims over a trough walks past the far exit and is dropped
-			// below instead of reporting a false hit.
-			float slope = min(dot(ray_direction, probe_normal), -0.05);
-			surface_distance += clamp((target_radius - probe_radius) / slope, -hit.y, hit.y);
+			float previous_gap = gap;
+			gap = probe_radius - ocean_radius - surface_offset(body, probe, time, whirl, second_whirl);
+			if (gap < 0.02 + surface_distance * 0.0006 || surface_distance > far_distance) {
+				break;
+			}
+			if (step_length > 0.0) {
+				closing = (previous_gap - gap) / step_length;
+			}
+			float calm_reach = min(whirl_edge(probe, whirl, ocean_radius), whirl_edge(probe, second_whirl, ocean_radius));
+			float steepest = SEA_STEEPEST;
+			if (calm_reach <= 0.0) {
+				steepest = mix(SEA_STEEPEST, LIFT_STEEPEST, max(whirl_steepness(probe, whirl, ocean_radius), whirl_steepness(probe, second_whirl, ocean_radius)));
+			}
+			step_length = gap / max(steepest - dot(ray_direction, probe) / probe_radius, 0.12);
+			if (calm_reach > 0.0) {
+				// Land just inside the lifted water, where the steps get shorter.
+				step_length = min(step_length, calm_reach + 1.0);
+			}
+			surface_distance += step_length;
 		}
-		surface_distance = max(surface_distance, hit.x);
+		if (gap > 0.1 + surface_distance * 0.002) {
+			// Skimmed over every crest: this ray goes on to the sky.
+			imageStore(destination_color, coordinate, vec4(source, 1.0));
+			return;
+		}
+		// The last bit by secant, or the tolerance draws strata on the far waves.
+		surface_distance = max(surface_distance + gap / clamp(closing, 0.08, 4.0), hit.x);
 		ocean_depth = min(far_distance, scene_distance_value) - surface_distance;
 		if (ocean_depth <= 0.0) {
 			imageStore(destination_color, coordinate, vec4(source, 1.0));
@@ -364,27 +536,46 @@ void main() {
 	vec3 intersection_x = camera_position + ray_direction_x * hit_x.x - planet_centre;
 	vec3 intersection_y = camera_position + ray_direction_y * hit_y.x - planet_centre;
 	float world_footprint = max(length(intersection_x - intersection), length(intersection_y - intersection));
+	if (swell_amplitude > 0.0) {
+		// The camera may stand inside the traced shell, where its neighbours' hits say nothing.
+		world_footprint = surface_distance * length(ray_direction_y - ray_direction)
+			/ max(abs(dot(ray_direction, normalize(intersection))), 0.12);
+	}
 	// Reference: SebLague dstAboveWater — measured at the near plane, so it is a
 	// per-pixel test. A camera-wide bool flips the whole screen at once and makes
 	// the image slam when the waterline sits mid-screen.
 	float depth_above_water = length(near_point.xyz / near_point.w - planet_centre) - camera_surface_radius;
 	float above_water = smoothstep(-0.01, 0.01, depth_above_water);
 	vec3 sphere_normal = normalize(intersection);
-	// Swell normal from a two-tap gradient of the same field the trace relaxed
-	// against, so the shading agrees with the displaced geometry.
 	vec3 surface_normal = sphere_normal;
+	vec3 surface_gradient = vec3(0.0);
+	float crest = 0.0;
+	float climb = 0.0;
+	float whirlpool_foam = 0.0;
+	float whirl_strands = 0.5;
 	if (swell_amplitude > 0.0) {
-		vec3 reference_axis = abs(sphere_normal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-		vec3 tangent = normalize(cross(sphere_normal, reference_axis));
-		vec3 bitangent = cross(sphere_normal, tangent);
-		float gradient_step = max(TAU / swell_wavenumber * 0.06, 0.05);
-		float height_centre = swell_field(intersection, swell_wavenumber, swell_phase);
-		float height_tangent = swell_field(intersection + tangent * gradient_step, swell_wavenumber, swell_phase);
-		float height_bitangent = swell_field(intersection + bitangent * gradient_step, swell_wavenumber, swell_phase);
-		vec3 gradient = (tangent * (height_tangent - height_centre) + bitangent * (height_bitangent - height_centre))
-			* swell_amplitude / gradient_step;
-		surface_normal = normalize(sphere_normal - gradient);
+		vec3 slope;
+		crest = storm_waves(body, sphere_normal * ocean_radius, time, WAVE_TOTAL, world_footprint, slope) / swell_amplitude;
+		surface_gradient = slope - sphere_normal * dot(slope, sphere_normal);
 	}
+	if (second_whirl.w > 0.0 && whirl_q(intersection, second_whirl, ocean_radius) < whirl_reach(second_whirl.w)) {
+		whirl = second_whirl;
+	}
+	float whirl_range = whirl_q(intersection, whirl, ocean_radius);
+	float whirl_limit = whirl_reach(whirl.w);
+	float whirl_area = 1.0 - smoothstep(0.6 * whirl_limit, whirl_limit, whirl_range);
+	if (whirl_range < whirl_limit) {
+		climb = whirl_climb(whirl_range, whirl_limit, whirl.w);
+		vec3 tangent = normalize(cross(sphere_normal, abs(sphere_normal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+		vec3 bitangent = cross(sphere_normal, tangent);
+		float reach = max(0.35, world_footprint);
+		float here = whirl_lift(intersection, whirl, ocean_radius, time);
+		vec3 lifted = tangent * (whirl_lift(intersection + tangent * reach, whirl, ocean_radius, time) - here)
+			+ bitangent * (whirl_lift(intersection + bitangent * reach, whirl, ocean_radius, time) - here);
+		surface_gradient = surface_gradient * (1.0 - 0.6 * climb) + lifted / reach;
+		whirlpool_foam = whirl_streaks(sphere_normal, whirl, whirl_range, climb, ocean_radius, world_footprint, time, whirl_strands);
+	}
+	surface_normal = normalize(sphere_normal - surface_gradient);
 	float normal_scale = wave_scale / max(planet_scale, 0.00001);
 	float wave_time = time * wave_speed * 0.05;
 	vec2 offset_a = vec2(wave_time, wave_time * 0.8);
@@ -392,7 +583,7 @@ void main() {
 	float normal_lod = texture_lod(world_footprint, normal_scale, wave_normal_a);
 	vec3 normal_a = triplanar_normal(intersection, surface_normal, normal_scale, offset_a, normal_lod, wave_normal_a);
 	vec3 detail_normal = triplanar_normal(intersection, normal_a, normal_scale, offset_b, normal_lod, wave_normal_b);
-	vec3 wave_normal = normalize(mix(surface_normal, detail_normal, clamp(wave_strength, 0.0, 1.0)));
+	vec3 wave_normal = normalize(mix(surface_normal, detail_normal, clamp(wave_strength, 0.0, 1.0) * (1.0 - 0.85 * whirl_area)));
 	vec3 ray_right = normalize(ray_direction_x - ray_direction);
 	vec3 ray_up = normalize(ray_direction_y - ray_direction);
 	vec3 wave_delta = wave_normal - surface_normal;
@@ -422,10 +613,17 @@ void main() {
 	lit_ocean *= mix(1.0, surface_relief, exterior_murk * above_water * 0.72);
 	lit_ocean += shallow_colour * wave_slope * wave_light * exterior_murk * above_water * 0.28;
 	if (exterior_murk > 0.5 && above_water > 0.0) {
-		float crest = swell_amplitude > 0.0 ? swell_field(intersection, swell_wavenumber, swell_phase) : 0.0;
-		float whitewater = storm_foam(body, intersection, sphere_normal, crest, time);
-		vec3 whitewater_colour = vec3(0.045, 0.125, 0.118) * (0.35 + 0.5 * diffuse_lighting + ambient_strength * 1.3);
-		lit_ocean = mix(lit_ocean, whitewater_colour, whitewater * 0.85);
+		vec3 storm_light = vec3(0.35 + 0.5 * diffuse_lighting + ambient_strength * 1.3);
+		// Light through the thin water of the crests and of the sheets drawn up into the funnels.
+		float thin = max(smoothstep(-0.05, 0.75, crest) * (1.0 - climb), sqrt(climb) * 1.5);
+		// Strands of water drawn along the ribs.
+		lit_ocean *= mix(1.0, mix(0.55, 1.5, whirl_strands), smoothstep(0.0, 0.2, climb));
+		lit_ocean += vec3(0.010, 0.074, 0.069) * storm_light * thin * above_water;
+		float whitewater = crest_foam(intersection, sphere_normal, crest * (1.0 - climb), world_footprint);
+		vec3 whitewater_colour = vec3(0.10, 0.31, 0.295) * storm_light;
+		float foam_cover = max(whitewater, whirlpool_foam) * above_water;
+		lit_ocean = mix(lit_ocean, whitewater_colour, foam_cover * 0.85);
+		whirlpool_foam = foam_cover;
 	}
 	float refraction_fade = shore * (1.0 - smoothstep(0.0, planet_scale * 4.0, surface_distance)) * above_water;
 	vec2 refraction_uv = clamp(screen_uv + wave_normal.xy * refraction_strength * refraction_fade, vec2(0.001), vec2(0.999));
@@ -451,11 +649,13 @@ void main() {
 		vec3 exterior_tint = underwater_tint / max(exterior_tint_peak, 0.001);
 		refracted_scene *= mix(vec3(1.0), exterior_tint * 0.62, murk * 0.72);
 	}
+	alpha = max(alpha, max(whirlpool_foam, smoothstep(0.0, 0.12, climb) * above_water));
 	vec3 surface_colour = mix(refracted_scene, lit_ocean, alpha);
 	float murk_pattern = smoothstep(0.18, 0.82, foam_noise);
 	float murk_contrast = mix(0.52, 1.28, murk_pattern);
-	surface_colour *= mix(1.0, murk_contrast, murk * 0.72);
-	surface_colour += shallow_colour * smoothstep(0.68, 0.92, foam_noise) * murk * 0.16;
+	float murk_grain = murk * (1.0 - 0.9 * whirl_area * above_water);
+	surface_colour *= mix(1.0, murk_contrast, murk_grain * 0.72);
+	surface_colour += shallow_colour * smoothstep(0.68, 0.92, foam_noise) * murk_grain * 0.16;
 
 	float underwater_amount = 1.0 - above_water;
 	float underwater_refraction = refraction_strength * 0.7 * (1.0 - exp(-ocean_depth / max(planet_scale * 0.08, 0.5)));

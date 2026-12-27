@@ -315,11 +315,16 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 
 	var surface := gravity_service.get_nearest_surface(global_position)
 	if surface != null:
+		var relative := state.linear_velocity - surface.orbital_velocity
+		var allowed := surface.constrain_velocity(global_position, relative)
+		if allowed != relative:
+			state.linear_velocity = surface.orbital_velocity + allowed
 		var water_depth := surface.get_water_depth(global_position)
 		var submerged := clampf((water_depth + WATER_HALF_HEIGHT) / (WATER_HALF_HEIGHT * 2.0), 0.0, 1.0)
 		if submerged > 0.0:
 			state.apply_central_force(-relative_gravity * mass * submerged * WATER_BUOYANCY)
-			state.apply_central_force(-(state.linear_velocity - surface.orbital_velocity) * mass * WATER_LINEAR_DRAG * submerged)
+			var water_velocity := surface.orbital_velocity + (global_position - surface.global_position).normalized() * surface.get_water_rise(global_position)
+			state.apply_central_force(-(state.linear_velocity - water_velocity) * mass * WATER_LINEAR_DRAG * submerged)
 			state.apply_torque(-state.angular_velocity * mass * WATER_ANGULAR_DRAG * submerged)
 	var ground_contact := state.get_contact_count() > 0 and surface != null
 	if ground_contact and not _had_ground_contact:
@@ -485,7 +490,11 @@ func toggle_camera() -> void:
 
 
 func _arrival_radius(target: CelestialBody) -> float:
-	return target.get_surface_radius_towards(global_position - target.global_position) + maxf(AUTOPILOT_MIN_ALTITUDE, target.radius * 0.8)
+	var top := target.get_surface_radius_towards(global_position - target.global_position)
+	var planet := target as PlanetBody
+	if planet != null and planet.weather_enabled:
+		top = maxf(top, planet.get_weather_deck_outer_radius())
+	return top + maxf(AUTOPILOT_MIN_ALTITUDE, target.radius * 0.8)
 
 
 func _altitude_above(surface: PlanetBody) -> float:
