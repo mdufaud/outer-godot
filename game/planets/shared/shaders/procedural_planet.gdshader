@@ -57,14 +57,8 @@ uniform vec3 asteroid_col_ambient : source_color = vec3(0.30, 0.29, 0.30);
 uniform float asteroid_height_min = 12.0;
 uniform float asteroid_height_max = 24.0;
 uniform float asteroid_height_bands = 4.0;
-uniform vec3 glacier_col_flat : source_color = vec3(0.86, 0.92, 0.97);
-uniform vec3 glacier_col_flat_deep : source_color = vec3(0.42, 0.58, 0.72);
-uniform vec3 glacier_col_steep : source_color = vec3(0.55, 0.62, 0.70);
-uniform vec3 glacier_col_steep_deep : source_color = vec3(0.22, 0.30, 0.42);
-uniform vec3 glacier_col_ambient : source_color = vec3(0.42, 0.50, 0.60);
-uniform float glacier_height_min = 20.0;
-uniform float glacier_height_max = 29.0;
-uniform float glacier_height_bands = 9.0;
+// Sedimentary bands on the steep faces.
+uniform bool strata = false;
 uniform vec3 core_emission_color : source_color = vec3(0.08, 1.0, 0.72);
 
 uniform float earth_noise_scale = 10.0;
@@ -89,6 +83,7 @@ varying vec3 terrain_vertex;
 varying vec3 terrain_normal;
 varying vec3 terrain_tangent;
 
+#include "res://game/shared/shaders/noise.gdshaderinc"
 #include "res://game/planets/shared/shaders/lod_dither.gdshaderinc"
 
 float remap01(float value, float minimum, float maximum) {
@@ -97,6 +92,28 @@ float remap01(float value, float minimum, float maximum) {
 
 float blend(float start_height, float blend_distance, float value) {
 	return smoothstep(start_height - blend_distance * 0.5, start_height + blend_distance * 0.5, value);
+}
+
+// Broken face of the ice around a point: tilt of the nearest facet, and its tint in w.
+vec4 ice_facet(vec3 p) {
+	vec3 cell = floor(p);
+	float nearest = 9.0;
+	vec3 owner = cell;
+	for (int x = -1; x <= 1; x++) {
+		for (int y = -1; y <= 1; y++) {
+			for (int z = -1; z <= 1; z++) {
+				vec3 candidate = cell + vec3(float(x), float(y), float(z));
+				float seed = hash3(candidate);
+				vec3 site = candidate + 0.5 + 0.44 * (vec3(seed, fract(seed * 57.31), fract(seed * 173.7)) * 2.0 - 1.0);
+				float reach = dot(site - p, site - p);
+				if (reach < nearest) {
+					nearest = reach;
+					owner = candidate;
+				}
+			}
+		}
+	}
+	return vec4(hash3(owner + 11.0), hash3(owner + 23.0), hash3(owner + 47.0), hash3(owner + 71.0)) - vec4(0.5, 0.5, 0.5, 0.0);
 }
 
 vec4 triplanar(vec3 vertex_position, vec3 normal, float scale, sampler2D texture_source) {
@@ -166,19 +183,31 @@ void fragment() {
 		ROUGHNESS = 1.0;
 		SPECULAR = 0.0;
 	} else if (material_profile == 3) {
-		float glacier_height01 = remap01(terrain_height, glacier_height_min, glacier_height_max);
-		glacier_height01 = float(int(glacier_height01 * glacier_height_bands)) / glacier_height_bands;
+		vec3 viewer = transpose(mat3(MODEL_MATRIX)) * (CAMERA_POSITION_WORLD - NODE_POSITION_WORLD) - terrain_vertex;
+		float viewer_distance = length(viewer);
+		viewer /= viewer_distance;
+		vec3 inward = refract(-viewer, mesh_normal, 0.76);
 		float flatness = dot(sphere_normal, mesh_normal);
-		float flat_t = smoothstep(0.76 - 0.01, 0.76 + 0.01, flatness);
-		vec3 shading = vec3(dot(normalize(sun_direction), mesh_normal) * 0.5 + 0.5);
-		shading += glacier_col_ambient;
-		shading = pow(max(shading, vec3(0.0)), vec3(1.5));
-		vec3 c_flat = mix(glacier_col_flat_deep, glacier_col_flat, glacier_height01);
-		vec3 c_steep = mix(glacier_col_steep_deep, glacier_col_steep, glacier_height01);
-		ALBEDO = vec3(0.0);
-		EMISSION = mix(c_flat, c_steep, 1.0 - flat_t) * shading;
-		ROUGHNESS = 1.0;
-		SPECULAR = 0.0;
+		float drift = fbm(terrain_vertex * 0.11 + 31.0, 4, 2.2);
+		float grain = value_noise(terrain_vertex * 5.0);
+		// Frost settles on everything but the steep faces and a few wind-scoured floors.
+		float frost = smoothstep(0.30, 0.42, drift + (flatness - 0.93) * 2.6 + (grain - 0.5) * 0.06);
+		float close_up = 1.0 - smoothstep(60.0, 190.0, viewer_distance);
+		vec4 facet = frost < 1.0 && close_up > 0.0 ? ice_facet(terrain_vertex * vec3(0.42, 0.3, 0.42)) : vec4(0.0, 0.0, 0.0, 0.5);
+		// Milky veils frozen inside: their parallax is what reads as clear ice.
+		float veil = frost < 1.0 ? fbm(terrain_vertex * 0.24 + facet.xyz * 1.5 + inward * 0.4, 3, 2.2) : 0.0;
+		vec3 ice = mix(vec3(0.010, 0.060, 0.12), vec3(0.045, 0.20, 0.30), facet.w);
+		ice = mix(ice, vec3(0.30, 0.50, 0.60), smoothstep(0.40, 0.78, veil) * 0.8);
+		vec3 powder = mix(vec3(0.24, 0.36, 0.52), vec3(0.42, 0.53, 0.66), smoothstep(0.3, 0.6, drift)) * (0.84 + 0.24 * grain);
+		vec3 broken_normal = normalize(mesh_normal + facet.xyz * 0.75 * (1.0 - frost) * close_up);
+		NORMAL = normalize(mat3(VIEW_MATRIX) * mat3(MODEL_MATRIX) * broken_normal);
+		ALBEDO = mix(ice, powder, frost);
+		float day = smoothstep(-0.2, 0.5, dot(sphere_normal, normalize(sun_direction)));
+		float grazing = pow(1.0 - clamp(dot(broken_normal, viewer), 0.0, 1.0), 4.0);
+		// Light carried through the ice, and the sky mirrored on it at grazing angles.
+		EMISSION = (ice * vec3(0.10, 0.26, 0.32) + vec3(0.08, 0.15, 0.30) * grazing) * day * (1.0 - frost);
+		ROUGHNESS = mix(0.24 + 0.2 * veil, 0.92, frost);
+		SPECULAR = mix(0.45, 0.08, frost);
 	} else if (material_profile == 4) {
 		float vein_a = abs(sin(dot(sphere_normal, vec3(17.0, 11.0, 23.0)) + terrain_data.x * 7.0));
 		float vein_b = abs(sin(dot(sphere_normal, vec3(-13.0, 29.0, 9.0)) - terrain_data.y * 11.0));
@@ -212,6 +241,12 @@ void fragment() {
 		banding = float(int(banding * 9.0)) / 8.0;
 		banding = (abs(banding - 0.5) * 2.0 - 0.5) * 0.5;
 		vec3 steep_terrain_col = mix(steep_low.rgb, steep_high.rgb, above_shore_height01 + banding);
+		if (strata) {
+			float level = length(terrain_vertex) * 1.15 + value_noise(terrain_vertex * 0.22) * 1.5;
+			vec3 rock = mix(vec3(0.34, 0.10, 0.05), vec3(0.78, 0.42, 0.18), noise1(level * 1.7));
+			rock = mix(rock, vec3(0.86, 0.70, 0.48), smoothstep(0.72, 0.9, noise1(level * 1.1 + 40.0)));
+			steep_terrain_col = rock * (0.92 + 0.14 * sin(level * 9.0)) * (0.85 + 0.3 * detail_noise.r);
+		}
 		float flat_blend_noise = (detail_noise.r - 0.5) * 0.026;
 		float flat_strength = 1.0 - blend(0.378 + flat_blend_noise, 0.051, steepness);
 		float flat_height_falloff = 1.0 - blend(0.52 + flat_blend_noise, 0.051, above_shore_height01);

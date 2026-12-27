@@ -53,6 +53,7 @@ var _transition_strength := 0.0
 var _cloud_transition_strength := 0.0
 var _rain_overlay: ColorRect
 var _rain_strength := 0.0
+var _climate_lens: ClimateLens
 var _loaded := false
 var _boot_started_ms := 0
 var _boot_last_change_ms := 0
@@ -211,6 +212,8 @@ func _build_environment_feedback() -> void:
 	_rain_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_rain_overlay.visible = false
 	_feedback_root.add_child(_rain_overlay)
+	_climate_lens = ClimateLens.new()
+	_feedback_root.add_child(_climate_lens)
 	_transition_tint = ColorRect.new()
 	var transition_material := ShaderMaterial.new()
 	transition_material.shader = EnvironmentTransitionShader
@@ -289,6 +292,7 @@ func _update_environment_feedback(delta: float, camera: Camera3D, source: Celest
 	_rain_strength = move_toward(_rain_strength, rain_target, delta * 1.2)
 	_rain_overlay.visible = _rain_strength > 0.001
 	(_rain_overlay.material as ShaderMaterial).set_shader_parameter("strength", _rain_strength)
+	_climate_lens.update(delta, camera, source as PlanetBody, player.piloting, underwater)
 
 
 func _get_weather_source(camera_position: Vector3) -> PlanetBody:
@@ -472,7 +476,7 @@ func _build_environment() -> void:
 	sun_light.light_energy = 1.2
 	sun_light.shadow_enabled = true
 	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun_light.directional_shadow_max_distance = 150.0
+	sun_light.directional_shadow_max_distance = PlanetBody.SHADOW_RANGE
 	sun_light.directional_shadow_split_1 = 0.06666667
 	sun_light.directional_shadow_split_2 = 0.2
 	sun_light.directional_shadow_split_3 = 0.46666667
@@ -502,6 +506,7 @@ func is_loaded() -> bool:
 
 func apply_graphics() -> void:
 	graphics.apply(get_viewport(), _environment, sun_light)
+	_environment_controller.set_cloud_steps(GraphicsSettings.CLOUD_STEPS[graphics.clouds])
 
 
 func respawn() -> void:

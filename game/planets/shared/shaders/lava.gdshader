@@ -22,6 +22,7 @@ void fragment() {
 	float vein = smoothstep(0.45, 0.65, cracks) * molten;
 	float pulse = 0.8 + 0.2 * sin(TIME * 1.5 + crust * 10.0);
 	vec3 rock = base_color * (0.7 + 0.6 * crust);
+	rock *= 0.55 + 0.9 * fbm(v_pos * 1.4, 4, 2.2);
 	vec3 col = mix(rock, glow_color, vein);
 	ALBEDO = col;
 	ROUGHNESS = mix(0.95, 0.4, vein);

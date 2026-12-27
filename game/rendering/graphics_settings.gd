@@ -29,13 +29,16 @@ const AO_HIGH := 2
 const AO_NAMES: Array[String] = ["Off", "On", "High"]
 const PLANET_PROFILES: Array[StringName] = [&"desktop_medium", &"desktop_high"]
 const PLANET_DETAIL_NAMES: Array[String] = ["Medium", "High"]
+# Raymarch steps through the cloud layer: the bill grows with them.
+const CLOUD_STEPS: Array[int] = [0, 8, 14, 24, 40]
+const CLOUD_NAMES: Array[String] = ["Off", "Low", "Medium", "High", "Ultra"]
 const FPS_LIMITS: Array[int] = [0, 30, 60, 120, 144]
 const PRESET_NAMES: Array[String] = ["Low", "Medium", "High", "Ultra"]
 const PRESETS: Array[Dictionary] = [
-	{"render_scale": 0.67, "anti_aliasing": AA_FXAA, "shadows": SHADOWS_OFF, "ambient_occlusion": AO_OFF, "indirect_light": false, "glow": false, "planet_detail": 0},
-	{"render_scale": 0.77, "anti_aliasing": AA_FXAA, "shadows": SHADOWS_LOW, "ambient_occlusion": AO_ON, "indirect_light": false, "glow": true, "planet_detail": 1},
-	{"render_scale": RENDER_SCALE_AUTO, "anti_aliasing": AA_FXAA, "shadows": SHADOWS_HIGH, "ambient_occlusion": AO_ON, "indirect_light": false, "glow": true, "planet_detail": 1},
-	{"render_scale": 1.25, "anti_aliasing": AA_MSAA_2X, "shadows": SHADOWS_ULTRA, "ambient_occlusion": AO_HIGH, "indirect_light": true, "glow": true, "planet_detail": 1},
+	{"render_scale": 0.67, "anti_aliasing": AA_FXAA, "shadows": SHADOWS_OFF, "ambient_occlusion": AO_OFF, "indirect_light": false, "glow": false, "planet_detail": 0, "clouds": 0},
+	{"render_scale": 0.77, "anti_aliasing": AA_FXAA, "shadows": SHADOWS_LOW, "ambient_occlusion": AO_ON, "indirect_light": false, "glow": true, "planet_detail": 1, "clouds": 1},
+	{"render_scale": RENDER_SCALE_AUTO, "anti_aliasing": AA_FXAA, "shadows": SHADOWS_HIGH, "ambient_occlusion": AO_ON, "indirect_light": false, "glow": true, "planet_detail": 1, "clouds": 2},
+	{"render_scale": 1.25, "anti_aliasing": AA_MSAA_2X, "shadows": SHADOWS_ULTRA, "ambient_occlusion": AO_HIGH, "indirect_light": true, "glow": true, "planet_detail": 1, "clouds": 3},
 ]
 
 var render_scale := RENDER_SCALE_AUTO
@@ -45,6 +48,7 @@ var ambient_occlusion := AO_ON
 var indirect_light := false
 var glow := true
 var planet_detail := 1
+var clouds := 2
 var vsync: bool = ProjectSettings.get_setting("display/window/vsync/vsync_mode") != DisplayServer.VSYNC_DISABLED
 var fps_limit := 0
 var show_fps := false
@@ -64,6 +68,7 @@ func load_saved() -> void:
 	indirect_light = bool(file.get_value(SECTION, "indirect_light", indirect_light))
 	glow = bool(file.get_value(SECTION, "glow", glow))
 	planet_detail = clampi(int(file.get_value(SECTION, "planet_detail", planet_detail)), 0, PLANET_PROFILES.size() - 1)
+	clouds = clampi(int(file.get_value(SECTION, "clouds", clouds)), 0, CLOUD_STEPS.size() - 1)
 	vsync = bool(file.get_value(SECTION, "vsync", vsync))
 	fps_limit = int(file.get_value(SECTION, "fps_limit", fps_limit))
 	if fps_limit not in FPS_LIMITS:
@@ -80,6 +85,7 @@ func save() -> void:
 	file.set_value(SECTION, "indirect_light", indirect_light)
 	file.set_value(SECTION, "glow", glow)
 	file.set_value(SECTION, "planet_detail", planet_detail)
+	file.set_value(SECTION, "clouds", clouds)
 	file.set_value(SECTION, "vsync", vsync)
 	file.set_value(SECTION, "fps_limit", fps_limit)
 	file.set_value(SECTION, "show_fps", show_fps)
@@ -114,7 +120,7 @@ func current_preset() -> int:
 		var preset := PRESETS[index]
 		if is_equal_approx(render_scale, preset.render_scale) and anti_aliasing == preset.anti_aliasing and shadows == preset.shadows \
 				and ambient_occlusion == preset.ambient_occlusion and indirect_light == preset.indirect_light \
-				and glow == preset.glow and planet_detail == preset.planet_detail:
+				and glow == preset.glow and planet_detail == preset.planet_detail and clouds == preset.clouds:
 			return index
 	return -1
 
@@ -129,11 +135,12 @@ func _apply_preset(index: int) -> void:
 		ambient_occlusion = preset.ambient_occlusion
 		indirect_light = preset.indirect_light
 		planet_detail = preset.planet_detail
+		clouds = preset.clouds
 
 
-# Screen-space AO and bounce light only exist in Forward+; Mobile builds its planets on its own tier.
+# Screen-space AO, bounce light and clouds only exist in Forward+; Mobile builds its planets on its own tier.
 func is_supported(option: StringName) -> bool:
-	if option in [&"ambient_occlusion", &"indirect_light", &"planet_detail"]:
+	if option in [&"ambient_occlusion", &"indirect_light", &"planet_detail", &"clouds"]:
 		return _forward_plus()
 	return true
 
@@ -186,6 +193,8 @@ func option_text(option: StringName) -> String:
 		&"planet_detail":
 			var pending := booted_planet_detail >= 0 and planet_detail != booted_planet_detail
 			return "Planets: %s%s" % [PLANET_DETAIL_NAMES[planet_detail], " (restart)" if pending else ""]
+		&"clouds":
+			return "Clouds: %s" % CLOUD_NAMES[clouds]
 		&"vsync":
 			return "VSync: %s" % _on_off(vsync)
 		&"fps_limit":

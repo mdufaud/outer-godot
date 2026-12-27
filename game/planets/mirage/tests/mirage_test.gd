@@ -29,6 +29,9 @@ func _run() -> void:
 func _test_perturbed_shape() -> void:
 	var config := TestWorldScript.authored_config(BODY_ID)
 	report.expect(config.perturb_strength > 0.0, "Mirage lost its shape perturbation")
+	# Pushed past half a cell, neighbouring vertices cross and the cliffs turn into folded shards.
+	var finest := int(PlanetQuality.get_resolutions("desktop_high", config.radius).lod[0])
+	report.expect(config.perturb_strength < PI * 0.25 / float(finest), "Mirage folds its own triangles: %f against a half cell of %f" % [config.perturb_strength, PI * 0.25 / float(finest)])
 	report.expect(not config.ocean.enabled, "Mirage grew an ocean")
 	report.expect(config.atmosphere.enabled, "Mirage lost its haze")
 	var mirage := PlanetGeneratorScript.new(config.shape_profile, config.rng_seed)

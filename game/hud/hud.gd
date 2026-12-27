@@ -82,6 +82,8 @@ var _fast_time_button: Button
 var _gravity_button: Button
 var _supernova_button: Button
 var _leviathan_button: Button
+var _cloud_slider: HSlider
+var _cloud_label: Label
 var _graphics_buttons: Dictionary = {}
 var _fps_label: Label
 var _gamepad := false
@@ -372,6 +374,7 @@ func _build_menu() -> void:
 	var main := get_parent() as Main
 	if main != null and main.graphics != null:
 		column.add_child(_label("GRAPHICS", 11, MUTED_COLOR))
+		column.add_child(_build_cloud_slider(main.graphics))
 		var graphics := GridContainer.new()
 		graphics.columns = 3
 		graphics.add_theme_constant_override("h_separation", _px(8))
@@ -388,6 +391,34 @@ func _build_menu() -> void:
 	_root.add_child(_menu)
 
 
+func _build_cloud_slider(graphics: GraphicsSettings) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", _px(14))
+	_cloud_label = _label("", 14)
+	_cloud_label.custom_minimum_size.x = 130.0 * ui_scale
+	row.add_child(_cloud_label)
+	_cloud_slider = HSlider.new()
+	_cloud_slider.max_value = GraphicsSettings.CLOUD_STEPS.size() - 1
+	_cloud_slider.step = 1.0
+	_cloud_slider.tick_count = GraphicsSettings.CLOUD_STEPS.size()
+	_cloud_slider.ticks_on_borders = true
+	_cloud_slider.value = graphics.clouds
+	_cloud_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cloud_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_cloud_slider.custom_minimum_size.y = 38.0 * ui_scale
+	_cloud_slider.value_changed.connect(_on_clouds_changed)
+	row.add_child(_cloud_slider)
+	return row
+
+
+func _on_clouds_changed(value: float) -> void:
+	var main := get_parent() as Main
+	main.graphics.clouds = int(value)
+	main.graphics.save()
+	main.apply_graphics()
+	_refresh_graphics_buttons()
+
+
 func _refresh_graphics_buttons() -> void:
 	var main := get_parent() as Main
 	if main == null or main.graphics == null:
@@ -396,6 +427,9 @@ func _refresh_graphics_buttons() -> void:
 		var button: Button = _graphics_buttons[option]
 		button.text = main.graphics.option_text(option)
 		button.disabled = not main.graphics.is_supported(option)
+	_cloud_label.text = main.graphics.option_text(&"clouds")
+	_cloud_slider.set_value_no_signal(main.graphics.clouds)
+	_cloud_slider.editable = main.graphics.is_supported(&"clouds")
 
 
 func _change_graphics(option: StringName) -> void:

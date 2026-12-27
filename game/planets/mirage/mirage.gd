@@ -23,7 +23,8 @@ func configure_planet(config: PlanetConfig) -> void:
 	config.surface.detail_radius = 34.0
 	config.surface_gravity = 7.0
 	config.rng_seed = 4711
-	config.perturb_strength = 0.03
+	# Past half a cell of the finest mesh the triangles fold over each other.
+	config.perturb_strength = 0.003
 	config.ocean.enabled = false
 	config.atmosphere.scale = 0.42
 	config.atmosphere.density_falloff = 3.2

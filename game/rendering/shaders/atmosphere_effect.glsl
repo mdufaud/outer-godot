@@ -7,6 +7,7 @@ layout(set = 0, binding = 0) uniform sampler2D source_color;
 layout(rgba16f, set = 0, binding = 1) uniform restrict writeonly image2D destination_color;
 layout(set = 0, binding = 2) uniform sampler2D depth_texture;
 layout(set = 0, binding = 3) uniform sampler2D blue_noise;
+layout(set = 0, binding = 5) uniform sampler3D noise_lattice;
 
 struct AtmosphereBody {
 	vec4 centre_radius;
@@ -14,6 +15,7 @@ struct AtmosphereBody {
 	vec4 sun_dither;
 	vec4 scattering;
 	vec4 colour_ocean;
+	vec4 clouds;
 };
 
 layout(std430, set = 0, binding = 4) restrict readonly buffer AtmosphereBuffer {
@@ -103,6 +105,99 @@ vec3 calculate_light(vec3 origin, vec3 direction, float ray_length, vec3 origina
 	return original_colour * reflected_light_strength + in_scattered_light;
 }
 
+// From this many steps on, the march is fine enough to resolve a third octave.
+const int FINE_STEPS = 24;
+
+// One filtered fetch in a lattice of random values: a whole octave of value noise.
+float cloud_noise(vec3 position) {
+	vec3 cell = floor(position);
+	vec3 local = position - cell;
+	local = local * local * (3.0 - 2.0 * local);
+	return textureLod(noise_lattice, (cell + local + 0.5) / 32.0, 0.0).r;
+}
+
+float cloud_cover(vec3 up, float coverage, float time) {
+	vec3 p = up * 4.4 + vec3(time * 0.006, 0.0, time * 0.004);
+	float field = cloud_noise(p) * 0.55 + cloud_noise(p * 2.3 + 5.1) * 0.29 + cloud_noise(p * 5.1 + 9.7) * 0.16;
+	float threshold = 0.76 - coverage * 0.5;
+	return smoothstep(threshold, threshold + 0.2, field);
+}
+
+// Flat base, billowing tops: the cover sets how high a column reaches and the
+// detail noise eats into its flanks.
+float cloud_density(vec3 offset, vec4 clouds, float time) {
+	float height = (length(offset) - clouds.x) / (clouds.y - clouds.x);
+	if (height <= 0.0 || height >= 1.0) {
+		return 0.0;
+	}
+	float column = cloud_cover(normalize(offset), clouds.z, time);
+	column = column * smoothstep(0.0, 0.1, height) - height * height;
+	if (column <= 0.0) {
+		return 0.0;
+	}
+	vec3 p = offset / planet_radius * 22.0 - vec3(time * 0.03, 0.0, 0.0);
+	float detail = cloud_noise(p) * 0.65 + cloud_noise(p * 2.7 + 3.3) * 0.35;
+	if (params.screen.w >= FINE_STEPS) {
+		detail = detail * 0.85 + cloud_noise(p * 6.1 + 7.9) * 0.15;
+	}
+	return smoothstep(0.0, 0.3, column - detail * 0.5);
+}
+
+// Premultiplied colour, opacity in w. `hit_distance` is where the cloud sits along the ray.
+vec4 march_clouds(vec3 camera_position, vec3 direction, float limit, vec4 clouds, float time, float jitter, out float hit_distance) {
+	hit_distance = limit;
+	vec2 outer = ray_sphere(planet_centre, clouds.y, camera_position, direction);
+	if (outer.y <= 0.0) {
+		return vec4(0.0);
+	}
+	vec2 inner = ray_sphere(planet_centre, clouds.x, camera_position, direction);
+	bool below = distance(camera_position, planet_centre) < clouds.x;
+	float start = below ? inner.x + inner.y : outer.x;
+	float end = min(min(outer.x + outer.y, limit), start + planet_radius * 0.8);
+	if (end <= start) {
+		return vec4(0.0);
+	}
+	int steps = params.screen.w;
+	float step_size = (end - start) / float(steps);
+	float extinction = 85.0 / planet_radius;
+	float towards_sun = max(dot(direction, sun_direction), 0.0);
+	float glow = 0.9 + 0.6 * pow(towards_sun, 10.0);
+	vec4 result = vec4(0.0);
+	float weighted_distance = 0.0;
+	for (int index = 0; index < steps && result.w < 0.98; index++) {
+		float along = start + step_size * (float(index) + jitter);
+		vec3 offset = camera_position + direction * along - planet_centre;
+		float density = cloud_density(offset, clouds, time);
+		if (density <= 0.0) {
+			continue;
+		}
+		vec3 up = normalize(offset);
+		float day = smoothstep(-0.2, 0.3, dot(up, sun_direction));
+		float shade = cloud_density(offset + sun_direction * planet_radius * 0.022, clouds, time)
+			+ cloud_density(offset + sun_direction * planet_radius * 0.055, clouds, time) * 1.6;
+		float height = (length(offset) - clouds.x) / (clouds.y - clouds.x);
+		vec3 light = vec3(0.66, 0.59, 0.50) * exp(-shade * 1.5) * glow + vec3(0.15, 0.21, 0.32) * mix(0.55, 1.0, height);
+		float alpha = (1.0 - exp(-density * step_size * extinction)) * (1.0 - result.w);
+		result += vec4(light * mix(0.02, 1.0, day) * alpha, alpha);
+		weighted_distance += along * alpha;
+	}
+	if (result.w > 0.0) {
+		hit_distance = weighted_distance / result.w;
+	}
+	return result;
+}
+
+// The scene is lit before this pass, so the shade under a cloud is laid on afterwards.
+float cloud_shadow(vec3 point, vec4 clouds, float time) {
+	vec3 offset = point - planet_centre;
+	if (length(offset) > clouds.x) {
+		return 1.0;
+	}
+	vec2 exit = ray_sphere(planet_centre, clouds.x, point, sun_direction);
+	float cover = cloud_cover(normalize(offset + sun_direction * (exit.x + exit.y)), clouds.z, time);
+	return 1.0 - 0.5 * cover * smoothstep(0.0, 0.3, dot(normalize(offset), sun_direction));
+}
+
 void main() {
 	ivec2 coordinate = ivec2(gl_GlobalInvocationID.xy);
 	ivec2 size = params.screen.xy;
@@ -140,6 +235,18 @@ void main() {
 	if (ocean_radius > 0.0) {
 		vec2 ocean_hit = ray_sphere(planet_centre, ocean_radius, camera_position, ray_direction);
 		scene_distance = min(scene_distance, ocean_hit.x);
+	}
+
+	if (body.clouds.z > 0.0 && params.screen.w > 0) {
+		float time = params.camera_position.w;
+		if (scene_distance < MAX_DISTANCE) {
+			original_colour *= cloud_shadow(camera_position + ray_direction * scene_distance, body.clouds, time);
+		}
+		float cloud_distance;
+		vec4 clouds = march_clouds(camera_position, ray_direction, scene_distance, body.clouds, time, fract(52.9829189 * fract(dot(vec2(coordinate), vec2(0.06711056, 0.00583715)))), cloud_distance);
+		original_colour = original_colour * (1.0 - clouds.w) + clouds.rgb;
+		vec2 air = ray_sphere(planet_centre, atmosphere_radius, camera_position, ray_direction);
+		scene_distance = mix(min(scene_distance, air.x + air.y), cloud_distance, clouds.w);
 	}
 
 	vec3 result = original_colour;

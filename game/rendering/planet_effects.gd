@@ -21,16 +21,18 @@ const BlueNoiseTexture := preload("res://assets/shared/planet_textures/blue_nois
 
 const MAX_BODIES := 16
 const OCEAN_FLOATS := 80
-const ATMOSPHERE_FLOATS := 20
+const ATMOSPHERE_FLOATS := 24
 const PUSH_CONSTANT_SIZE := 96
 const WORKGROUP_SIZE := 8
 const KIND_OCEAN := 0
 const KIND_ATMOSPHERE := 1
+const NOISE_LATTICE_SIZE := 32
 const TEXTURE_CONTEXT := &"planet_effects"
 const TEXTURE_NAME := &"scratch"
 
 var display_oceans := true
 var display_atmospheres := true
+var cloud_steps := 14
 
 var _mutex := Mutex.new()
 var _passes := PackedInt32Array()
@@ -45,6 +47,7 @@ var _pipelines := {}
 var _samplers := {}
 var _ocean_buffer := RID()
 var _atmosphere_buffer := RID()
+var _noise_lattice := RID()
 var _uniform_sets := {}
 var _uniform_set_key := ""
 var _static_textures := {}
@@ -140,7 +143,7 @@ func _notification(what: int) -> void:
 		return
 	# Uniform sets are dropped by the engine along with the render buffers they
 	# reference, so only the resources owned outright are freed here.
-	for group in [[_ocean_buffer, _atmosphere_buffer], _samplers.values(), _pipelines.values(), _shaders.values()]:
+	for group in [[_ocean_buffer, _atmosphere_buffer, _noise_lattice], _samplers.values(), _pipelines.values(), _shaders.values()]:
 		for resource in group:
 			if resource.is_valid():
 				rendering_device.free_rid(resource)
@@ -250,7 +253,7 @@ func _build_push_constant(inverse_view_projection: Projection, camera_position: 
 	bytes.encode_s32(80, size.x)
 	bytes.encode_s32(84, size.y)
 	bytes.encode_s32(88, body_index)
-	bytes.encode_s32(92, 0)
+	bytes.encode_s32(92, cloud_steps)
 	return bytes
 
 func _scratch_texture(buffers: RenderSceneBuffersRD, size: Vector2i) -> RID:
@@ -284,10 +287,28 @@ func _initialize_resources(rendering_device: RenderingDevice) -> bool:
 	_samplers["repeat"] = _create_sampler(rendering_device, RenderingDevice.SAMPLER_FILTER_LINEAR, RenderingDevice.SAMPLER_REPEAT_MODE_REPEAT, true)
 	_ocean_buffer = rendering_device.storage_buffer_create(MAX_BODIES * OCEAN_FLOATS * 4)
 	_atmosphere_buffer = rendering_device.storage_buffer_create(MAX_BODIES * ATMOSPHERE_FLOATS * 4)
+	_noise_lattice = _create_noise_lattice(rendering_device)
 	for entry in [["wave_a", OceanWaveATexture], ["wave_b", OceanWaveBTexture], ["foam", OceanFoamTexture], ["caustic", OceanCausticTexture], ["blue_noise", BlueNoiseTexture]]:
 		_static_textures[entry[0]] = RenderingServer.texture_get_rd_texture((entry[1] as Texture2D).get_rid())
 	_initialized = true
 	return true
+
+
+func _create_noise_lattice(rendering_device: RenderingDevice) -> RID:
+	var format := RDTextureFormat.new()
+	format.texture_type = RenderingDevice.TEXTURE_TYPE_3D
+	format.format = RenderingDevice.DATA_FORMAT_R8_UNORM
+	format.width = NOISE_LATTICE_SIZE
+	format.height = NOISE_LATTICE_SIZE
+	format.depth = NOISE_LATTICE_SIZE
+	format.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_UPDATE_BIT
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 6173
+	var values := PackedByteArray()
+	values.resize(NOISE_LATTICE_SIZE * NOISE_LATTICE_SIZE * NOISE_LATTICE_SIZE)
+	for index in values.size():
+		values[index] = rng.randi() & 255
+	return rendering_device.texture_create(format, RDTextureView.new(), [values])
 
 
 func _create_sampler(rendering_device: RenderingDevice, filter: int, repeat_mode: int, mipmaps: bool) -> RID:
@@ -330,6 +351,7 @@ func _refresh_uniform_sets(rendering_device: RenderingDevice, color: RID, depth:
 			_sampler_uniform(2, "depth", depth),
 			_sampler_uniform(3, "repeat", _static_textures["blue_noise"]),
 			_buffer_uniform(4, _atmosphere_buffer),
+			_sampler_uniform(5, "repeat", _noise_lattice),
 		], _shaders["atmosphere"], 0)
 	_uniform_sets["blit_0"] = rendering_device.uniform_set_create([
 		_sampler_uniform(0, "screen", scratch),

@@ -200,6 +200,47 @@ vec3 sample_blurred_scene(vec2 uv, vec2 pixel_size, float radius) {
 	return colour;
 }
 
+// Drifting plates of dark crust with molten seams between them.
+float crust_fbm(vec3 p) {
+	float v = 0.0;
+	float a = 0.5;
+	for (int i = 0; i < 4; i++) {
+		v += a * swell_noise(p);
+		p = p * 2.1 + 3.7;
+		a *= 0.5;
+	}
+	return v;
+}
+
+vec2 crust_cells(vec3 p) {
+	vec3 cell = floor(p);
+	float first = 9.0;
+	float second = 9.0;
+	for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
+		vec3 c = cell + vec3(x, y, z);
+		vec3 site = c + 0.5 + 0.42 * (vec3(swell_hash(c), swell_hash(c + 17.0), swell_hash(c + 41.0)) * 2.0 - 1.0);
+		float d = distance(site, p);
+		if (d < first) { second = first; first = d; } else if (d < second) { second = d; }
+	}
+	return vec2(first, second - first);
+}
+
+vec3 lava_colour(vec3 p, float time) {
+	vec3 flow = p * 0.16;
+	vec3 warp = vec3(crust_fbm(flow * 1.7 + time * 0.012), crust_fbm(flow * 1.7 + 9.0), crust_fbm(flow * 1.7 + 21.0 - time * 0.01));
+	vec3 q = flow + warp * 0.9;
+	vec2 plates = crust_cells(q);
+	vec2 shards = crust_cells(q * 3.1 + 5.0);
+	float seam = exp(-plates.y * 13.0) + 0.35 * exp(-shards.y * 20.0);
+	float pool = smoothstep(0.50, 0.68, crust_fbm(flow * 0.8 + 40.0 + time * 0.006));
+	float heat = clamp(seam + pool * 0.9, 0.0, 1.6);
+	float grain = crust_fbm(p * 1.6);
+	vec3 crust = mix(vec3(0.012, 0.006, 0.005), vec3(0.075, 0.03, 0.02), grain);
+	vec3 glow = mix(vec3(0.55, 0.03, 0.0), vec3(1.9, 0.42, 0.03), smoothstep(0.15, 0.8, heat));
+	glow = mix(glow, vec3(2.6, 1.25, 0.25), smoothstep(0.85, 1.5, heat));
+	return crust + glow * smoothstep(0.06, 0.5, heat);
+}
+
 void main() {
 	ivec2 coordinate = ivec2(gl_GlobalInvocationID.xy);
 	ivec2 size = params.screen.xy;
@@ -231,6 +272,7 @@ void main() {
 	float foam_scale = body.foam.x;
 	float foam_distance = body.foam.y;
 	float exterior_murk = body.foam.z;
+	bool is_lava = body.foam.w > 0.5;
 	vec3 underwater_tint = body.underwater.rgb;
 	float underwater_darkness = body.underwater.w;
 	float swell_amplitude = body.swell.x;
@@ -358,6 +400,10 @@ void main() {
 	vec2 refraction_uv = clamp(screen_uv + wave_normal.xy * refraction_strength * refraction_fade, vec2(0.001), vec2(0.999));
 	if (scene_distance(refraction_uv) < surface_distance) {
 		refraction_uv = screen_uv;
+	}
+	if (is_lava) {
+		lit_ocean = lava_colour(intersection, time) + vec3(1.3, 0.3, 0.02) * exp(-ocean_depth * 1.2);
+		alpha = clamp(ocean_depth * 5.0, 0.0, 1.0);
 	}
 	vec3 refracted_scene = texture(source_color, refraction_uv).rgb;
 	float exterior_depth = 1.0 - exp(-ocean_depth / max(planet_scale * 0.12, 1.0));

@@ -24,6 +24,11 @@ const ATMOSPHERE_SCATTERING_POINTS := 10
 const MAX_WEATHER_CONTACTS := 9
 const LOD_APPARENT_RADII: Array[float] = [0.15, 0.045]
 # A switch must clear the threshold by this fraction, so a camera parked on it does not flip meshes.
+# Reach of the sun's shadow map. A body farther than this shows no shadow of its own,
+# but the light is parallel: it would still throw a total eclipse across the system.
+const SHADOW_RANGE := 150.0
+const CLOUD_BASE_RATIO := 1.17
+const CLOUD_TOP_RATIO := 1.27
 const LOD_HYSTERESIS := 0.1
 const LOD_FADE_TIME := 0.5
 
@@ -60,6 +65,7 @@ var atmosphere_density_falloff := 1.0
 var atmosphere_wavelengths := Vector3.ONE
 var atmosphere_scattering_strength := 0.0
 var atmosphere_intensity := 0.0
+var cloud_coverage := 0.0
 var material_profile := PlanetShapeProfileScript.EARTH
 var weather_enabled := false
 var weather_contact_count := 0
@@ -139,6 +145,7 @@ func _apply_config(next_config: PlanetConfig) -> void:
 	atmosphere_wavelengths = config.atmosphere.wavelengths
 	atmosphere_scattering_strength = config.atmosphere.scattering_strength
 	atmosphere_intensity = config.atmosphere.intensity
+	cloud_coverage = config.atmosphere.cloud_coverage
 	weather_enabled = config.weather.enabled
 	weather_contact_count = config.weather.contact_count
 
@@ -221,6 +228,11 @@ func get_water_depth(position_value: Vector3) -> float:
 
 
 func _build_optional_features() -> void:
+	if config.climate.heat > 0.0 or config.climate.cold > 0.0:
+		var motes := SurfaceMotes.new()
+		motes.name = "SurfaceMotes"
+		motes.setup(self)
+		add_child(motes)
 	if config.weather.rock_feature_script != null:
 		_rock_feature = config.weather.rock_feature_script.new() as RockFeature
 		_rock_feature.setup(self)
@@ -613,7 +625,7 @@ func _build_ocean() -> void:
 		ambient_color.r, ambient_color.g, ambient_color.b, ambient_strength,
 		OCEAN_FOAM_COLOR.r, OCEAN_FOAM_COLOR.g, OCEAN_FOAM_COLOR.b, sky_diffusion,
 		ocean_wave_strength, ocean_wave_scale, ocean_wave_speed, refraction_strength,
-		ocean_foam_scale, foam_distance, 1.0 if weather_enabled else 0.0, 0.0,
+		ocean_foam_scale, foam_distance, 1.0 if weather_enabled else 0.0, 1.0 if surface_style == "lava" else 0.0,
 		underwater_tint.r, underwater_tint.g, underwater_tint.b, underwater_darkness,
 		swell_height, ocean_swell_wavelength, ocean_swell_speed, 0.0,
 	])
@@ -635,6 +647,7 @@ func _build_atmosphere() -> void:
 		0.0, 1.0, 0.0, ATMOSPHERE_DITHER_SCALE,
 		scattering.x, scattering.y, scattering.z, float(ATMOSPHERE_SCATTERING_POINTS),
 		atmosphere_color.r, atmosphere_color.g, atmosphere_color.b, get_ocean_effect_radius(),
+		radius * CLOUD_BASE_RATIO, radius * CLOUD_TOP_RATIO, cloud_coverage, 0.0,
 	])
 	_atmosphere_lut = AtmosphereLutScript.new()
 	_atmosphere_lut.initialize(1.0 + atmosphere_scale, atmosphere_density_falloff)
@@ -668,13 +681,23 @@ func _update_lod() -> void:
 	var camera := get_viewport().get_camera_3d()
 	if camera == null:
 		return
-	var apparent_radius := radius / maxf(camera.global_position.distance_to(global_position), 0.01)
+	var camera_distance := camera.global_position.distance_to(global_position)
+	_set_shadow_casting(camera_distance < radius + SHADOW_RANGE)
+	var apparent_radius := radius / maxf(camera_distance, 0.01)
 	var index := 0
 	for boundary in LOD_APPARENT_RADII.size():
 		var margin := 1.0 - LOD_HYSTERESIS if _active_lod <= boundary else 1.0 + LOD_HYSTERESIS
 		if apparent_radius <= LOD_APPARENT_RADII[boundary] * margin:
 			index = boundary + 1
 	_set_lod(index)
+
+
+func _set_shadow_casting(enabled: bool) -> void:
+	var setting := GeometryInstance3D.SHADOW_CASTING_SETTING_ON if enabled else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if _terrain.cast_shadow == setting:
+		return
+	_terrain.cast_shadow = setting
+	_terrain_outgoing.cast_shadow = setting
 
 
 func _set_lod(index: int) -> void:
@@ -837,14 +860,6 @@ func _set_terrain_properties(average_biome: float) -> void:
 		return
 	if material_profile == PlanetShapeProfileScript.GLACIER:
 		_surface_material.set_shader_parameter("material_profile", 3)
-		_surface_material.set_shader_parameter("glacier_col_flat", Color(0.86, 0.92, 0.97))
-		_surface_material.set_shader_parameter("glacier_col_flat_deep", Color(0.42, 0.58, 0.72))
-		_surface_material.set_shader_parameter("glacier_col_steep", Color(0.55, 0.62, 0.70))
-		_surface_material.set_shader_parameter("glacier_col_steep_deep", Color(0.22, 0.30, 0.42))
-		_surface_material.set_shader_parameter("glacier_col_ambient", Color(0.42, 0.50, 0.60))
-		_surface_material.set_shader_parameter("glacier_height_min", _terrain_height_minmax.x)
-		_surface_material.set_shader_parameter("glacier_height_max", _terrain_height_minmax.y)
-		_surface_material.set_shader_parameter("glacier_height_bands", 9.0)
 		return
 	if material_profile == PlanetShapeProfileScript.CYCLOPS:
 		_surface_material.set_shader_parameter("material_profile", 4)
@@ -852,6 +867,7 @@ func _set_terrain_properties(average_biome: float) -> void:
 		return
 	_surface_material.set_shader_parameter("material_profile", 1 if _is_moon_profile() else 0)
 	_surface_material.set_shader_parameter("ocean_level", 1.0 + ocean_level / radius)
+	_surface_material.set_shader_parameter("strata", material_profile == PlanetShapeProfileScript.MIRAGE)
 	_surface_material.set_shader_parameter("earth_noise", EarthNoiseTexture)
 	_surface_material.set_shader_parameter("moon_noise", MoonNoiseTexture)
 	_surface_material.set_shader_parameter("crater_ejecta", CraterEjectaTexture)

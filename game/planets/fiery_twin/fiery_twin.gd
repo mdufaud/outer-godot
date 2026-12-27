@@ -26,3 +26,4 @@ func configure_planet(config: PlanetConfig) -> void:
 	config.ocean.refraction_strength = 0.001
 	config.ocean.underwater_tint = Color(0.62, 0.08, 0.015)
 	config.ocean.underwater_darkness = 0.62
+	config.climate.heat = 1.0

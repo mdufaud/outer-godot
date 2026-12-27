@@ -31,6 +31,8 @@ class AtmosphereConfig extends RefCounted:
 	var wavelengths := Vector3.ONE
 	var scattering_strength := 0.0
 	var intensity := 0.0
+	# Share of the sky under clouds, 0 for a clear one.
+	var cloud_coverage := 0.0
 
 
 class SurfaceConfig extends RefCounted:
@@ -53,6 +55,11 @@ class WeatherConfig extends RefCounted:
 	var rain_shader: Shader
 
 
+class ClimateConfig extends RefCounted:
+	var heat := 0.0
+	var cold := 0.0
+
+
 var body_id: StringName = &"Planet"
 var shape_profile := 0
 var radius := 0.0
@@ -66,3 +73,4 @@ var ocean := OceanConfig.new()
 var atmosphere := AtmosphereConfig.new()
 var surface := SurfaceConfig.new()
 var weather := WeatherConfig.new()
+var climate := ClimateConfig.new()

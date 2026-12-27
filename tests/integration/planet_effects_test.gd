@@ -14,6 +14,7 @@ func _run() -> void:
 	_test_environment_feedback()
 	_test_navigation_math()
 	_test_body_settings()
+	_test_camera_shake()
 	if failures.is_empty():
 		print("Planet effects tests passed")
 		quit(0)
@@ -50,6 +51,10 @@ func _test_body_settings() -> void:
 	var icey: PlanetConfig = by_name["Icey Twin"]
 	var fiery: PlanetConfig = by_name["Fiery Twin"]
 	var cyclops: PlanetConfig = by_name["Cyclops"]
+	_expect(fiery.climate.heat > 0.0 and is_zero_approx(fiery.climate.cold), "Fiery Twin must be hot")
+	_expect(icey.climate.cold > 0.0 and is_zero_approx(icey.climate.heat), "Icey Twin must be cold")
+	_expect(is_zero_approx(terra.climate.heat + terra.climate.cold), "Terra must stay temperate")
+	_expect(is_equal_approx(ClimateLens.exposure(0.0, 69.0), 1.0) and is_zero_approx(ClimateLens.exposure(69.0, 69.0)), "The climate must be felt on the ground and lost in orbit")
 	_expect(terra.ocean.foam_distance > 0.0, "Terra ocean foam settings are missing")
 	_expect(cyclops.ocean.underwater_darkness > terra.ocean.underwater_darkness, "Cyclops underwater profile should be darker than Terra")
 	var terra_tint: Color = terra.ocean.underwater_tint
@@ -62,6 +67,29 @@ func _test_body_settings() -> void:
 	_expect(terra_tint == Color(0.02, 0.38, 0.78) and is_equal_approx(terra.ocean.underwater_darkness, 0.22), "Terra underwater profile changed")
 	_expect(icey_tint == Color(0.0, 0.68, 1.0) and is_equal_approx(icey.ocean.underwater_darkness, 0.30), "Icey Twin underwater profile changed")
 	_expect(cyclops_tint == Color(0.004, 0.045, 0.05) and is_equal_approx(cyclops.ocean.underwater_darkness, 0.72), "Cyclops underwater profile changed")
+
+
+# The supernova and the leviathan ask for a shake on every frame.
+func _test_camera_shake() -> void:
+	var shake := CameraShake.new()
+	var camera := Camera3D.new()
+	var lowest := INF
+	var highest := -INF
+	for _frame in 60:
+		shake.shake(camera, 0.05, 0.2)
+		shake._process(1.0 / 60.0)
+		lowest = minf(lowest, camera.h_offset)
+		highest = maxf(highest, camera.h_offset)
+	_expect(highest - lowest > 0.05, "A sustained shake froze into a fixed offset: %f to %f" % [lowest, highest])
+	var next_camera := Camera3D.new()
+	shake.shake(next_camera, 0.05, 0.2)
+	_expect(is_zero_approx(camera.h_offset) and is_zero_approx(camera.v_offset), "The shake left its offset on the previous camera")
+	for _frame in 20:
+		shake._process(1.0 / 60.0)
+	_expect(is_zero_approx(next_camera.h_offset), "The shake did not settle")
+	camera.free()
+	next_camera.free()
+	shake.free()
 
 
 func _expect(condition: bool, message: String) -> void:

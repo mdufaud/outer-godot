@@ -26,6 +26,10 @@ func attach_to(world_environment: WorldEnvironment) -> void:
 	_apply_tonemap(get_window().get_output_max_linear_value())
 
 
+func set_cloud_steps(steps: int) -> void:
+	_planet_effects.cloud_steps = steps
+
+
 # Filmic clamps to SDR, so an HDR display only gets its headroom through AgX.
 func _apply_tonemap(output_max_linear_value: float) -> void:
 	if _environment != null:
